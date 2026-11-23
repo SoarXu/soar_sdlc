@@ -142,7 +142,7 @@
         <el-form-item label="测试单名称" required><el-input v-model="runForm.name" /></el-form-item>
         <div class="form-grid">
           <el-form-item label="项目" required><el-select v-model="runForm.project_id" filterable placeholder="请选择项目"><el-option v-for="project in projects" :key="project.id" :label="project.name" :value="project.id" /></el-select></el-form-item>
-          <el-form-item label="迭代"><el-select v-model="runForm.iteration_id" clearable filterable placeholder="请选择迭代"><el-option v-for="iteration in iterations" :key="iteration.id" :label="iteration.name" :value="iteration.id" /></el-select></el-form-item>
+          <el-form-item label="迭代"><el-select v-model="runForm.iteration_id" :disabled="!runForm.project_id" clearable filterable placeholder="请选择迭代"><el-option v-for="iteration in runIterations" :key="iteration.id" :label="iteration.name" :value="iteration.id" /></el-select></el-form-item>
           <el-form-item label="测试负责人"><el-select v-model="runForm.test_owner_id" clearable filterable placeholder="请选择负责人"><el-option v-for="user in users" :key="user.id" :label="user.full_name" :value="user.id" /></el-select></el-form-item>
           <el-form-item label="状态"><el-select v-model="runForm.status"><el-option label="规划中" value="planning" /><el-option label="执行中" value="running" /><el-option label="完成" value="finished" /></el-select></el-form-item>
         </div>
@@ -268,6 +268,15 @@ const caseForm = reactive({ project_id: null, requirement_id: null, title: '', c
 const caseExecutionForm = reactive({ execute_time: '', steps_result_json: [] })
 const caseBugForm = reactive({ title: '', bug_type: DEFAULT_BUG_TYPE_KEY, severity: '3', priority: '3', reproduce_steps: '', actual_result: '' })
 const runForm = reactive({ project_id: null, iteration_id: null, name: '', test_owner_id: null, status: 'planning', remark: '' })
+const runIterations = computed(() => {
+  if (!runForm.project_id) return []
+  return iterations.value.filter(iteration => (iteration.project_ids || [iteration.project_id]).includes(runForm.project_id))
+})
+watch(() => runForm.project_id, () => {
+  if (!runIterations.value.some(iteration => iteration.id === runForm.iteration_id)) {
+    runForm.iteration_id = null
+  }
+})
 const selectForm = reactive({ test_case_ids: [], tester_id: null })
 const executionForm = reactive({ run_case_id: null, result: 'passed', remark: '', bug_title: '' })
 const currentUser = computed(() => currentUserFromStorage(users.value))
@@ -400,3 +409,15 @@ function buildActualText(execution) {
   return rows.map((row) => row.actual).filter(Boolean).join('\n')
 }
 </script>
+
+<style scoped>
+.page-actions {
+  justify-content: flex-end;
+  flex-direction: row;
+  flex-wrap: wrap;
+}
+
+.page-actions .el-button + .el-button {
+  margin-left: 0;
+}
+</style>

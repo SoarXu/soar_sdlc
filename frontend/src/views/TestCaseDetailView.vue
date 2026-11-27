@@ -1,5 +1,5 @@
 <template>
-  <section class="requirement-detail-page">
+  <section class="requirement-detail-page test-case-detail-page">
     <div class="detail-titlebar">
       <el-button @click="goBack">返回</el-button>
       <el-tag effect="plain">#{{ testCase.id }}</el-tag>
@@ -82,9 +82,9 @@
       </el-table>
     </el-card>
 
-    <el-card shadow="never" class="detail-panel requirement-history-card">
+    <el-card shadow="never" class="detail-panel">
       <template #header>历史记录</template>
-      <div class="project-history requirement-history">
+      <div class="project-history test-case-history">
         <el-empty v-if="!executions.length" description="暂无历史记录" />
         <div v-else class="project-history-list">
           <div v-for="(item, index) in executions" :key="item.id" class="project-history-entry">
@@ -97,7 +97,7 @@
               <el-table-column label="步骤" min-width="220"><template #default="{ row }"><div class="rich-text" v-html="safeExecutionCellHtml(row.step, row.rich_content)"></div></template></el-table-column>
               <el-table-column label="预期" min-width="220"><template #default="{ row }"><div class="rich-text" v-html="safeExecutionCellHtml(row.expected, row.rich_content)"></div></template></el-table-column>
                 <el-table-column label="测试结果" width="120"><template #default="{ row }">{{ executionResultLabel(row.result) }}</template></el-table-column>
-                <el-table-column prop="actual" label="实际情况" min-width="220" />
+                <el-table-column label="实际情况" min-width="220"><template #default="{ row }"><div class="rich-text" v-html="safeExecutionActualHtml(row)"></div></template></el-table-column>
               </el-table>
             </div>
           </div>
@@ -119,7 +119,7 @@ import { fetchUsers } from '../api/users'
 import LinkedTaskCreateButton from '../components/LinkedTaskCreateButton.vue'
 import RichTextPasteEditor from '../components/RichTextPasteEditor.vue'
 import { labelById, userLabel } from '../utils/referenceLabels'
-import { displayedTestCaseSteps, safeExecutionCellHtml, safeTestCaseHtml, testCaseAuthoringPayload } from '../utils/testCaseRichText'
+import { safeExecutionActualHtml, displayedTestCaseSteps, safeExecutionCellHtml, safeTestCaseHtml, testCaseAuthoringPayload } from '../utils/testCaseRichText'
 
 const route = useRoute()
 const router = useRouter()
@@ -246,3 +246,15 @@ async function loadData() {
 
 onMounted(loadData)
 </script>
+
+<style scoped>
+.test-case-detail-page {
+  height: auto;
+  min-height: 100%;
+}
+
+.test-case-history {
+  margin-top: 0;
+  max-height: 360px;
+}
+</style>

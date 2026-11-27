@@ -8,6 +8,8 @@ const {
   displayedTestCaseSteps,
   legacyCaseStepsToRichHtml,
   safeExecutionCellHtml,
+  safeExecutionActualHtml,
+  updateExecutionActual,
   safeTestCaseHtml,
   testCaseAuthoringPayload,
   testCaseExecutionRows
@@ -52,3 +54,23 @@ assert.equal(clearedPayload.steps_json, null)
 assert.equal(displayedTestCaseSteps(clearedPayload), '')
 
 console.log('test-case rich-text conversion contracts passed')
+
+const screenshot = '<img src="data:image/png;base64,AA==" alt="pasted image">'
+const actualRow = { actual: '' }
+updateExecutionActual(actualRow, `<p>页面显示异常</p>${screenshot}`)
+assert.equal(actualRow.actual, '页面显示异常', 'existing consumers must continue receiving plain text')
+assert.equal(safeExecutionActualHtml(actualRow), `<p>页面显示异常</p>${screenshot}`)
+assert.equal(safeExecutionActualHtml({ actual: '<button>\n旧记录' }), '&lt;button&gt;<br>旧记录')
+updateExecutionActual(actualRow, screenshot)
+assert.equal(actualRow.actual, '', 'screenshot-only evidence must be accepted')
+assert.equal(safeExecutionActualHtml(actualRow), screenshot)
+updateExecutionActual(actualRow, '<p>第一行</p><p>第二行<br>第三行</p>')
+assert.equal(actualRow.actual, '第一行\n第二行\n第三行')
+updateExecutionActual(actualRow, `<p onclick="bad()">内容</p><script>bad()</script>${screenshot}`)
+assert.equal(actualRow.actual_html, `<p>内容</p>${screenshot}`)
+assert.equal(safeExecutionActualHtml({ actual_html: '<img src="x" onerror="bad()"><script>bad()</script>' }), '<img src="x">')
+updateExecutionActual(actualRow, '')
+assert.equal(actualRow.actual, '')
+assert.equal(safeExecutionActualHtml(actualRow), '', 'actual evidence remains optional')
+assert.equal(safeExecutionActualHtml({}), '')
+console.log('execution actual screenshot compatibility and sanitization tests passed')

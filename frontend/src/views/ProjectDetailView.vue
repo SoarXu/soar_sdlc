@@ -594,7 +594,7 @@
           <el-table-column label="步骤" min-width="220"><template #default="{ row }"><div class="rich-text" v-html="safeExecutionCellHtml(row.step, row.rich_content)"></div></template></el-table-column>
           <el-table-column label="预期" min-width="220"><template #default="{ row }"><div class="rich-text" v-html="safeExecutionCellHtml(row.expected, row.rich_content)"></div></template></el-table-column>
           <el-table-column label="测试结果" width="140"><template #default="{ row }"><el-select v-model="row.result"><el-option v-for="option in executionResultOptions" :key="option.value" :label="option.label" :value="option.value" /></el-select></template></el-table-column>
-          <el-table-column label="实际情况" min-width="220"><template #default="{ row }"><el-input v-model="row.actual" type="textarea" :rows="1" /></template></el-table-column>
+          <el-table-column label="实际情况" min-width="220"><template #default="{ row }"><RichTextPasteEditor :model-value="safeExecutionActualHtml(row)" placeholder="选填，可输入文字或粘贴截图" @update:model-value="updateExecutionActual(row, $event)" /></template></el-table-column>
         </el-table>
       </el-form>
       <div class="execution-history">
@@ -606,7 +606,7 @@
               <el-table-column label="步骤" min-width="220"><template #default="{ row }"><div class="rich-text" v-html="safeExecutionCellHtml(row.step, row.rich_content)"></div></template></el-table-column>
               <el-table-column label="预期" min-width="220"><template #default="{ row }"><div class="rich-text" v-html="safeExecutionCellHtml(row.expected, row.rich_content)"></div></template></el-table-column>
               <el-table-column label="测试结果" width="120"><template #default="{ row }">{{ executionResultLabel(row.result) }}</template></el-table-column>
-              <el-table-column prop="actual" label="实际情况" min-width="220" />
+              <el-table-column label="实际情况" min-width="220"><template #default="{ row }"><div class="rich-text" v-html="safeExecutionActualHtml(row)"></div></template></el-table-column>
             </el-table>
           </el-collapse-item>
         </el-collapse>
@@ -692,7 +692,7 @@ import { fetchWorkflowTransitionsBatch } from '../api/workflowRuntime'
 import { workflowActionColumnWidth } from '../utils/workflowActionColumn'
 import RequirementPriorityBadge from '../components/RequirementPriorityBadge.vue'
 import RichTextPasteEditor from '../components/RichTextPasteEditor.vue'
-import { displayedTestCaseSteps, safeExecutionCellHtml, testCaseAuthoringPayload, testCaseExecutionRows } from '../utils/testCaseRichText'
+import { safeExecutionActualHtml, updateExecutionActual, displayedTestCaseSteps, safeExecutionCellHtml, testCaseAuthoringPayload, testCaseExecutionRows } from '../utils/testCaseRichText'
 import WorkflowActionButtons from '../components/WorkflowActionButtons.vue'
 import BatchAssignmentBar from '../components/BatchAssignmentBar.vue'
 import TestCaseImportDialog from '../components/TestCaseImportDialog.vue'
@@ -1232,7 +1232,7 @@ function testCaseRequirementLabel(requirementId) {
   if (!requirementId) return '-'
   return projectRequirementOptions.value.find((item) => item.id === requirementId)?.title || '-'
 }
-function executionHistoryTitle(item) { return `#${item.id} ${formatDateTime(item.execute_time)}，结果为 ${executionResultLabel(item.result)}` }
+function executionHistoryTitle(item) { return `${formatDateTime(item.execute_time)}，结果为 ${executionResultLabel(item.result)}` }
 function defaultExecutionTime() {
   const date = new Date()
   const pad = (value) => String(value).padStart(2, '0')

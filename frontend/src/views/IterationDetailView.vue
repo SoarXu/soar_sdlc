@@ -350,7 +350,7 @@
           <el-table-column label="步骤" min-width="220"><template #default="{ row }"><div class="rich-text" v-html="safeExecutionCellHtml(row.step, row.rich_content)"></div></template></el-table-column>
           <el-table-column label="预期" min-width="220"><template #default="{ row }"><div class="rich-text" v-html="safeExecutionCellHtml(row.expected, row.rich_content)"></div></template></el-table-column>
           <el-table-column label="测试结果" width="140"><template #default="{ row }"><el-select v-model="row.result"><el-option v-for="option in executionResultOptions" :key="option.value" :label="option.label" :value="option.value" /></el-select></template></el-table-column>
-          <el-table-column label="实际情况" min-width="220"><template #default="{ row }"><el-input v-model="row.actual" type="textarea" :rows="1" /></template></el-table-column>
+          <el-table-column label="实际情况" min-width="220"><template #default="{ row }"><RichTextPasteEditor :model-value="safeExecutionActualHtml(row)" placeholder="选填，可输入文字或粘贴截图" @update:model-value="updateExecutionActual(row, $event)" /></template></el-table-column>
         </el-table>
       </el-form>
       <div class="execution-history">
@@ -362,7 +362,7 @@
               <el-table-column label="步骤" min-width="220"><template #default="{ row }"><div class="rich-text" v-html="safeExecutionCellHtml(row.step, row.rich_content)"></div></template></el-table-column>
               <el-table-column label="预期" min-width="220"><template #default="{ row }"><div class="rich-text" v-html="safeExecutionCellHtml(row.expected, row.rich_content)"></div></template></el-table-column>
               <el-table-column label="测试结果" width="120"><template #default="{ row }">{{ executionResultLabel(row.result) }}</template></el-table-column>
-              <el-table-column prop="actual" label="实际情况" min-width="220" />
+              <el-table-column label="实际情况" min-width="220"><template #default="{ row }"><div class="rich-text" v-html="safeExecutionActualHtml(row)"></div></template></el-table-column>
             </el-table>
           </el-collapse-item>
         </el-collapse>
@@ -418,7 +418,7 @@ import { actionErrorMessage, canCreateWorkItem, canDeleteWorkItem, canExecuteWor
 import { deriveTaskBranch, TASK_BRANCH_OPTIONS, taskBranchLabel } from '../utils/taskBranchRules'
 import { DEFAULT_BUG_TYPE_KEY } from '../utils/bugTypeOptions'
 import { useBugTypes } from '../utils/useBugTypes'
-import { safeExecutionCellHtml, testCaseExecutionRows } from '../utils/testCaseRichText'
+import { safeExecutionActualHtml, updateExecutionActual, safeExecutionCellHtml, testCaseExecutionRows } from '../utils/testCaseRichText'
 
 const route = useRoute()
 const router = useRouter()
@@ -563,7 +563,7 @@ function snapshotCount(objectType, fallback = 0) { return completionSnapshot.val
 function terminalCount(objectType) { return completionSnapshot.value?.terminal_counts?.[objectType] ?? 0 }
 function flattenProjects(items) { return items.flatMap((item) => [item, ...flattenProjects(item.children || [])]) }
 function formatDateTime(value) { return value ? new Date(value).toLocaleString('zh-CN', { hour12: false }) : '-' }
-function executionHistoryTitle(item) { return `#${item.id} ${formatDateTime(item.execute_time)}，结果为 ${executionResultLabel(item.result)}` }
+function executionHistoryTitle(item) { return `${formatDateTime(item.execute_time)}，结果为 ${executionResultLabel(item.result)}` }
 function defaultExecutionTime() {
   const date = new Date()
   const pad = (value) => String(value).padStart(2, '0')

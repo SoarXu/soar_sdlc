@@ -57,6 +57,20 @@ export function safeExecutionCellHtml(value, richContent) {
   return richContent ? sanitizeHtml(value || '') : plainTextToHtml(value || '')
 }
 
+export function safeExecutionActualHtml(row) {
+  return typeof row?.actual_html === 'string'
+    ? sanitizeHtml(row.actual_html)
+    : plainTextToHtml(row?.actual || '')
+}
+
+export function updateExecutionActual(row, value) {
+  const html = sanitizeHtml(value || '')
+  row.actual_html = html
+  const template = window.document.createElement('template')
+  template.innerHTML = html.replace(/<br\s*\/?>/gi, '\n').replace(/<\/(?:p|div|li)>/gi, '\n')
+  row.actual = (template.content.textContent || '').replace(/\u00a0/g, ' ').trim()
+}
+
 function plainTextToHtml(value) {
   return String(value)
     .replace(/&/g, '&amp;')

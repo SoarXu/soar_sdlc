@@ -191,7 +191,7 @@
             </template>
           </el-table-column>
           <el-table-column label="实际情况" min-width="180">
-            <template #default="{ row }"><el-input v-model="row.actual" type="textarea" :rows="1" /></template>
+            <template #default="{ row }"><RichTextPasteEditor :model-value="safeExecutionActualHtml(row)" placeholder="选填，可输入文字或粘贴截图" @update:model-value="updateExecutionActual(row, $event)" /></template>
           </el-table-column>
         </el-table>
       </el-form>
@@ -279,7 +279,7 @@ import {
 import { DEFAULT_BUG_TYPE_KEY } from '../utils/bugTypeOptions'
 import { useBugTypes } from '../utils/useBugTypes'
 import { canSelectForBatchAssignment } from '../utils/batchAssignmentSelection'
-import { safeExecutionCellHtml, testCaseExecutionRows } from '../utils/testCaseRichText'
+import { safeExecutionActualHtml, updateExecutionActual, safeExecutionCellHtml, testCaseExecutionRows } from '../utils/testCaseRichText'
 import { parseWorkbenchRouteState, serializeWorkbenchRouteState } from '../utils/workbenchRouteState'
 
 const router = useRouter()

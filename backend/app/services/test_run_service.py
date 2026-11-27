@@ -4,7 +4,9 @@ from fastapi import HTTPException, status
 from sqlalchemy.orm import Session
 
 from app.models.test_case import TestCase
+from app.models.project_member import ProjectMember
 from app.models.test_run import TestRun, TestRunCase
+from app.models.user import User
 from app.services.lifecycle_service import iteration_lifecycle_phase, project_lifecycle_phase
 from app.services.iteration_service import (
     ensure_iteration_mutable,
@@ -93,6 +95,18 @@ def delete_test_run(db: Session, test_run_id: int) -> None:
 
 def select_test_cases(db: Session, test_run_id: int, payload: SelectTestCasesRequest) -> list[TestRunCase]:
     test_run = _locked_mutable_test_run(db, test_run_id)
+    if payload.tester_id is not None:
+        member = (
+            db.query(ProjectMember.id)
+            .join(User, User.id == ProjectMember.user_id)
+            .filter(ProjectMember.project_id == test_run.project_id, ProjectMember.user_id == payload.tester_id,
+                    User.deleted == 0, User.is_active.is_(True))
+            .first()
+        )
+        if member is None:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail={
+                "code": "TEST_RUN_TESTER_NOT_PROJECT_MEMBER", "message": "执行人必须是当前项目的有效成员",
+            })
     requested_case_ids = set(payload.test_case_ids)
     test_cases = (
         db.query(TestCase)

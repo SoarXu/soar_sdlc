@@ -155,7 +155,7 @@
       <el-form label-position="top">
         <el-form-item label="测试单"><el-input :model-value="labelById(testRuns, selectedRunId, 'name')" disabled /></el-form-item>
         <el-form-item label="测试用例" required><el-select v-model="selectForm.test_case_ids" multiple filterable placeholder="请选择测试用例"><el-option v-for="item in testCases" :key="item.id" :label="item.title" :value="item.id" /></el-select></el-form-item>
-        <el-form-item label="执行人"><el-select v-model="selectForm.tester_id" clearable filterable placeholder="请选择执行人"><el-option v-for="user in users" :key="user.id" :label="user.full_name" :value="user.id" /></el-select></el-form-item>
+        <el-form-item label="执行人"><el-select v-model="selectForm.tester_id" clearable filterable placeholder="选填，选择项目成员" no-data-text="当前项目暂无可选成员"><el-option v-for="user in runCaseTesterOptions" :key="user.id" :label="user.full_name || user.username" :value="user.id" /></el-select></el-form-item>
       </el-form>
       <template #footer><el-button @click="selectDialogVisible = false">取消</el-button><el-button type="primary" :loading="saving" @click="submitSelectCases">保存</el-button></template>
     </el-dialog>
@@ -191,6 +191,7 @@ import WatchToggleButton from '../components/WatchToggleButton.vue'
 import { canManageTestCase, currentUserFromStorage } from '../utils/permissions'
 import { labelById, userLabel } from '../utils/referenceLabels'
 import { usePagination } from '../utils/usePagination'
+import { projectMemberUsers } from '../utils/testRunSelection'
 import { DEFAULT_BUG_TYPE_KEY } from '../utils/bugTypeOptions'
 import { useBugTypes } from '../utils/useBugTypes'
 import { safeExecutionActualHtml, updateExecutionActual, displayedTestCaseSteps, safeExecutionCellHtml, testCaseAuthoringPayload, testCaseExecutionRows } from '../utils/testCaseRichText'
@@ -279,6 +280,10 @@ watch(() => runForm.project_id, () => {
   }
 })
 const selectForm = reactive({ test_case_ids: [], tester_id: null })
+const runCaseTesterOptions = computed(() => {
+  const projectId = testRuns.value.find(run => run.id === selectedRunId.value)?.project_id
+  return projectMemberUsers(users.value, membersForProject(projectId), projectId)
+})
 const executionForm = reactive({ run_case_id: null, result: 'passed', remark: '', bug_title: '' })
 const currentUser = computed(() => currentUserFromStorage(users.value))
 const testCaseImportDialog = ref(null)

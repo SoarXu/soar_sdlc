@@ -307,7 +307,7 @@
               <el-table-column label="迭代" width="160"><template #default="{ row }">{{ labelById(projectIterationOptions, row.iteration_id) }}</template></el-table-column>
               <el-table-column label="测试人" width="140"><template #default="{ row }">{{ userLabel(users, row.test_owner_id) }}</template></el-table-column>
               <el-table-column label="状态" width="110"><template #default="{ row }">{{ testRunStatusLabel(row.status) }}</template></el-table-column>
-              <el-table-column label="操作" width="150" fixed="right"><template #default="{ row }"><el-button v-if="canManageCurrentTestCase" link type="primary" @click="openRunEdit(row)">编辑</el-button><el-popconfirm v-if="canManageCurrentTestCase" title="确认删除该测试单？" @confirm="removeRun(row.id)"><template #reference><el-button link type="danger">删除</el-button></template></el-popconfirm></template></el-table-column>
+              <el-table-column label="操作" width="220" fixed="right"><template #default="{ row }"><el-button v-if="canManageCurrentTestCase" link type="primary" @click="openRunEdit(row)">编辑</el-button><el-button v-if="canManageCurrentTestCase" link type="success" @click="openRunCaseSelection(row)">选用例</el-button><el-popconfirm v-if="canManageCurrentTestCase" title="确认删除该测试单？" @confirm="removeRun(row.id)"><template #reference><el-button link type="danger">删除</el-button></template></el-popconfirm></template></el-table-column>
             </el-table>
             <div class="table-pagination">
               <el-pagination
@@ -628,6 +628,40 @@
       <template #footer><el-button @click="caseBugVisible = false">取消</el-button><el-button type="primary" :loading="saving" @click="submitCaseBug">保存</el-button></template>
     </el-dialog>
 
+    <el-dialog v-model="runCaseSelectionVisible" title="选择测试用例" width="920px" style="max-width: calc(100vw - 32px)" :close-on-click-modal="!savingRunCases" :close-on-press-escape="!savingRunCases" :show-close="!savingRunCases">
+      <el-form v-loading="runCaseSelectionLoading" label-position="top">
+        <div class="run-case-meta">
+          <el-form-item label="测试单"><el-input :model-value="selectedTestRun?.name || ''" disabled /></el-form-item>
+          <el-form-item label="执行人">
+            <el-select v-model="runCaseSelectionForm.tester_id" clearable filterable :disabled="savingRunCases" placeholder="选填，选择项目成员" no-data-text="当前项目暂无可选成员">
+              <el-option v-for="user in runCaseTesterOptions" :key="user.id" :label="user.full_name || user.username" :value="user.id" />
+            </el-select>
+          </el-form-item>
+        </div>
+        <el-form-item label="测试用例" required>
+          <div class="run-case-picker">
+            <div class="run-case-picker-toolbar">
+              <el-input v-model="runCaseKeyword" clearable :disabled="runCaseSelectionLoading || savingRunCases" placeholder="搜索用例编号或标题" />
+              <span class="run-case-selection-count">已选 <strong>{{ runCaseSelectionForm.test_case_ids.length }}</strong> 条</span>
+              <el-button link type="primary" :disabled="!runCaseSelectionForm.test_case_ids.length || savingRunCases" @click="clearRunCaseSelection">清空已选</el-button>
+            </div>
+            <el-table ref="runCaseTable" :key="runCaseSelectionRequest" :data="pagedRunCaseOptions" row-key="id" class="run-case-table" border stripe max-height="360" :empty-text="runCaseKeyword ? '没有匹配的测试用例' : '当前项目暂无测试用例'" @selection-change="handleRunCaseSelection">
+              <el-table-column type="selection" :reserve-selection="true" :selectable="() => !savingRunCases" width="48" />
+              <el-table-column prop="id" label="编号" width="80" />
+              <el-table-column prop="title" label="用例标题" min-width="280" show-overflow-tooltip />
+              <el-table-column label="类型" width="110"><template #default="{ row }">{{ optionLabel(caseTypeOptions, row.case_type) }}</template></el-table-column>
+              <el-table-column label="最近结果" width="100"><template #default="{ row }">{{ executionResultLabel(row.last_execute_result) }}</template></el-table-column>
+            </el-table>
+            <div class="run-case-picker-footer">
+              <span>勾选用例加入测试单，翻页或搜索后保留已选项</span>
+              <el-pagination v-model:current-page="runCasePage" v-model:page-size="runCasePageSize" :page-sizes="runCasePageSizes" :total="runCaseTotal" layout="total, sizes, prev, pager, next" :disabled="savingRunCases" />
+            </div>
+          </div>
+        </el-form-item>
+      </el-form>
+      <template #footer><el-button :disabled="savingRunCases" @click="runCaseSelectionVisible = false">取消</el-button><el-button type="primary" :loading="savingRunCases" :disabled="runCaseSelectionLoading" @click="submitRunCaseSelection">保存</el-button></template>
+    </el-dialog>
+
     <el-dialog v-model="runDialogVisible" :title="editingRunId ? '编辑测试单' : '新增测试单'" width="560px">
       <el-form label-position="top"><el-form-item label="测试单名称" required><el-input v-model="runForm.name" /></el-form-item><div class="form-grid"><el-form-item label="迭代"><el-select v-model="runForm.iteration_id" clearable filterable><el-option v-for="iteration in projectIterationOptions" :key="iteration.id" :label="iteration.name" :value="iteration.id" /></el-select></el-form-item><el-form-item label="测试负责人"><el-select v-model="runForm.test_owner_id" clearable filterable><el-option v-for="user in users" :key="user.id" :label="user.full_name" :value="user.id" /></el-select></el-form-item><el-form-item label="状态"><el-select v-model="runForm.status"><el-option label="规划中" value="planning" /><el-option label="执行中" value="running" /><el-option label="完成" value="finished" /></el-select></el-form-item></div><el-form-item label="备注"><el-input v-model="runForm.remark" type="textarea" :rows="3" /></el-form-item></el-form>
       <template #footer><el-button @click="runDialogVisible = false">取消</el-button><el-button type="primary" :loading="saving" @click="submitRun">保存</el-button></template>
@@ -685,7 +719,7 @@ import {
 } from '../api/requirements'
 import { createTask, deleteTask, fetchTaskStatusOperations, fetchTasks, updateTask } from '../api/tasks'
 import { createBugFromTestCase, createTestCase, deleteTestCase, executeTestCase, fetchTestCaseExecutions, updateTestCase } from '../api/testCases'
-import { createTestRun, deleteTestRun, updateTestRun } from '../api/testRuns'
+import { createTestRun, deleteTestRun, selectTestCases, updateTestRun } from '../api/testRuns'
 import { fetchUsers } from '../api/users'
 import { fetchRoles } from '../api/roles'
 import { fetchAssigneeRuleConfigs } from '../api/assigneeRuleConfigs'
@@ -711,6 +745,8 @@ import { actionErrorMessage, canCreateWorkItem, canDeleteWorkItem, canExecuteWor
 import { deriveTaskBranch, TASK_BRANCH_OPTIONS, taskBranchLabel } from '../utils/taskBranchRules'
 import { DEFAULT_BUG_TYPE_KEY } from '../utils/bugTypeOptions'
 import { useBugTypes } from '../utils/useBugTypes'
+import { usePagination } from '../utils/usePagination'
+import { filterRunCaseOptions, projectMemberUsers } from '../utils/testRunSelection'
 import { canSelectForBatchAssignment } from '../utils/batchAssignmentSelection'
 import { deliveryIterations, requirementIterationLabel, requirementIterationOptions } from '../utils/requirementIterations'
 import { requirementEditPayload } from '../utils/requirementEditPayload'
@@ -836,6 +872,19 @@ const caseDialogVisible = ref(false)
 const caseExecutionVisible = ref(false)
 const caseBugVisible = ref(false)
 const runDialogVisible = ref(false)
+const runCaseSelectionVisible = ref(false)
+const runCaseSelectionLoading = ref(false)
+const savingRunCases = ref(false)
+const selectedTestRun = ref(null)
+const runCaseOptions = ref([])
+const runCaseSelectionForm = reactive({ test_case_ids: [], tester_id: null })
+const runCaseTable = ref(null)
+const runCaseKeyword = ref('')
+const filteredRunCaseOptions = computed(() => filterRunCaseOptions(runCaseOptions.value, runCaseKeyword.value))
+const runCaseTesterOptions = computed(() => projectMemberUsers(users.value, projectMembers.value, projectId.value))
+const { page: runCasePage, pageSize: runCasePageSize, pageSizes: runCasePageSizes, total: runCaseTotal, pagedItems: pagedRunCaseOptions } = usePagination(filteredRunCaseOptions)
+watch(runCaseKeyword, () => { runCasePage.value = 1 })
+let runCaseSelectionRequest = 0
 const bugDialogVisible = ref(false)
 const requirementImportDialog = ref(null)
 const exportingRequirements = ref(false)
@@ -1426,6 +1475,61 @@ async function openCaseBug(row) {
 }
 function openRunCreate() { editingRunId.value = null; resetRunForm(); runDialogVisible.value = true }
 function openRunEdit(row) { editingRunId.value = row.id; Object.assign(runForm, { ...row, remark: row.remark || '' }); runDialogVisible.value = true }
+async function openRunCaseSelection(row) {
+  if (!canManageCurrentTestCase.value || savingRunCases.value) return
+  const request = ++runCaseSelectionRequest
+  selectedTestRun.value = row
+  Object.assign(runCaseSelectionForm, { test_case_ids: [], tester_id: null })
+  runCaseKeyword.value = ''
+  runCasePage.value = 1
+  runCaseOptions.value = []
+  runCaseSelectionVisible.value = true
+  runCaseSelectionLoading.value = true
+  try {
+    const options = []
+    let page = 1
+    while (true) {
+      const { data } = await fetchProjectTestCases(row.project_id, { page, page_size: 100 })
+      if (request !== runCaseSelectionRequest || !runCaseSelectionVisible.value) return
+      options.push(...data.items)
+      if (!data.items.length || options.length >= data.total) break
+      page += 1
+    }
+    runCaseOptions.value = options
+  } catch (error) {
+    if (request === runCaseSelectionRequest && runCaseSelectionVisible.value) {
+      runCaseSelectionVisible.value = false
+      ElMessage.error(actionErrorMessage(error) || '测试用例加载失败')
+    }
+  } finally {
+    if (request === runCaseSelectionRequest) runCaseSelectionLoading.value = false
+  }
+}
+async function submitRunCaseSelection() {
+  if (!canManageCurrentTestCase.value || !selectedTestRun.value || runCaseSelectionLoading.value || savingRunCases.value) return
+  if (!runCaseSelectionForm.test_case_ids.length) return ElMessage.warning('请选择测试用例')
+  if (runCaseSelectionForm.tester_id && !runCaseTesterOptions.value.some(user => user.id === runCaseSelectionForm.tester_id)) return ElMessage.warning('请选择当前项目的成员作为执行人')
+  savingRunCases.value = true
+  try {
+    await selectTestCases(selectedTestRun.value.id, {
+      test_case_ids: [...runCaseSelectionForm.test_case_ids],
+      tester_id: runCaseSelectionForm.tester_id || null
+    })
+    runCaseSelectionVisible.value = false
+    ElMessage.success('用例已加入测试单')
+  } catch (error) {
+    ElMessage.error(actionErrorMessage(error) || '选择用例失败')
+  } finally {
+    savingRunCases.value = false
+  }
+}
+function handleRunCaseSelection(rows) {
+  runCaseSelectionForm.test_case_ids = rows.map(row => row.id)
+}
+function clearRunCaseSelection() {
+  runCaseTable.value?.clearSelection()
+  runCaseSelectionForm.test_case_ids = []
+}
 function openBugCreate() { editingBugId.value = null; resetBugForm(); bugDialogVisible.value = true }
 function openBugEdit(row) { editingBugId.value = row.id; Object.assign(bugForm, { ...row, reproduce_steps: row.reproduce_steps || '', expected_result: bugFieldHtml(row.expected_result), actual_result: bugFieldHtml(row.actual_result) }); bugDialogVisible.value = true }
 function handleBugWorkflowCommand(row, { commandType }) {
@@ -1720,6 +1824,52 @@ async function openNextCaseAfterExecution(currentId, rows) {
 </script>
 
 <style scoped>
+.run-case-meta {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+  gap: 20px;
+}
+
+.run-case-picker {
+  width: 100%;
+}
+
+.run-case-picker-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  margin-bottom: 12px;
+}
+
+.run-case-picker-toolbar .el-input {
+  max-width: 360px;
+  margin-right: auto;
+}
+
+.run-case-selection-count {
+  white-space: nowrap;
+}
+
+.run-case-selection-count strong {
+  color: var(--el-color-primary);
+}
+
+.run-case-picker-footer {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-top: 12px;
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
+}
+
+@media (max-width: 640px) {
+  .run-case-meta { grid-template-columns: minmax(0, 1fr); gap: 0; }
+  .run-case-picker-toolbar { flex-wrap: wrap; gap: 8px; }
+}
+
 .project-work-item-toolbar {
   justify-content: flex-start;
 }

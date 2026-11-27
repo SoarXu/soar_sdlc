@@ -5,6 +5,15 @@ from fastapi.testclient import TestClient
 
 from app.db.session import SessionLocal
 from app.models.test_run import TestRun as RunModel
+from app.models.project_member import ProjectMember
+from app.models.role import Role
+
+
+def _add_project_tester(project_id: int, user_id: int) -> None:
+    with SessionLocal() as db:
+        role_id = db.query(Role.id).filter(Role.enabled.is_(True)).first()[0]
+        db.add(ProjectMember(project_id=project_id, user_id=user_id, role_id=role_id))
+        db.commit()
 
 
 @pytest.fixture(autouse=True)
@@ -89,6 +98,7 @@ def test_test_case_rich_text_fields_accept_content_larger_than_mysql_text(client
 
 def test_test_run_selects_cases_and_records_execution_result(client: TestClient):
     project_id = _create_project(client)
+    _add_project_tester(project_id, 1)
     case = client.post("/api/v1/test-cases", json={"project_id": project_id, "title": "Create project succeeds"})
     assert case.status_code == 200
     run = client.post("/api/v1/test-runs", json={"project_id": project_id, "name": "MVP regression"})
@@ -155,6 +165,7 @@ def test_test_run_with_historical_iteration_scope_violation_rejects_case_selecti
 
 def test_failed_test_result_can_create_bug_with_requirement_owner(client: TestClient):
     project_id = _create_project(client)
+    _add_project_tester(project_id, 1)
     requirement_id = _create_requirement(client, project_id, owner_id=1)
     case = client.post(
         "/api/v1/test-cases",

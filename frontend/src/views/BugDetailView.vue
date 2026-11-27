@@ -36,8 +36,8 @@
           <el-form-item label="优先级"><el-select v-model="bugForm.priority"><el-option v-for="option in priorityLevelOptions" :key="option.value" :label="option.label" :value="option.value"><RequirementPriorityBadge :value="option.value" /></el-option></el-select></el-form-item>
         </div>
         <el-form-item label="重现步骤"><RichTextPasteEditor v-model="bugForm.reproduce_steps" /></el-form-item>
-        <el-form-item label="期望结果"><el-input v-model="bugForm.expected_result" type="textarea" :rows="3" /></el-form-item>
-        <el-form-item label="实际结果"><el-input v-model="bugForm.actual_result" type="textarea" :rows="3" /></el-form-item>
+        <el-form-item label="期望结果"><RichTextPasteEditor v-model="bugForm.expected_result" /></el-form-item>
+        <el-form-item label="实际结果"><RichTextPasteEditor v-model="bugForm.actual_result" /></el-form-item>
       </el-form>
 
       <template v-else>
@@ -66,15 +66,15 @@
       <div class="detail-sections">
         <section class="detail-section">
           <h2>重现步骤</h2>
-          <div class="rich-text" v-html="bug.reproduce_steps || '-'"></div>
+          <div class="rich-text" v-html="bugFieldHtml(bug.reproduce_steps) || '-'"></div>
         </section>
         <section class="detail-section">
           <h2>期望结果</h2>
-          <div class="rich-text">{{ bug.expected_result || '-' }}</div>
+          <div class="rich-text" v-html="bugFieldHtml(bug.expected_result) || '-'"></div>
         </section>
         <section class="detail-section">
           <h2>实际结果</h2>
-          <div class="rich-text">{{ bug.actual_result || '-' }}</div>
+          <div class="rich-text" v-html="bugFieldHtml(bug.actual_result) || '-'"></div>
         </section>
       </div>
       </template>
@@ -166,7 +166,7 @@
           <el-form-item label="优先级"><el-select v-model="caseBugForm.priority"><el-option v-for="option in priorityLevelOptions" :key="option.value" :label="option.label" :value="option.value"><RequirementPriorityBadge :value="option.value" /></el-option></el-select></el-form-item>
         </div>
         <el-form-item label="重现步骤"><RichTextPasteEditor v-model="caseBugForm.reproduce_steps" /></el-form-item>
-        <el-form-item label="实际结果"><el-input v-model="caseBugForm.actual_result" type="textarea" :rows="2" /></el-form-item>
+        <el-form-item label="实际结果"><RichTextPasteEditor v-model="caseBugForm.actual_result" /></el-form-item>
       </el-form>
       <template #footer><el-button @click="caseBugVisible = false">取消</el-button><el-button type="primary" :loading="saving" @click="submitCaseBug">保存</el-button></template>
     </el-dialog>
@@ -205,6 +205,7 @@
 </template>
 
 <script setup>
+import { bugFieldHtml, executionBugActualHtml as buildActualText, executionBugReproduceHtml as buildReproduceText } from '../utils/bugRichText'
 import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
@@ -326,8 +327,8 @@ function fillBugForm() {
     owner_id: bug.value.owner_id || null,
     proposer: bug.value.proposer || '',
     reproduce_steps: bug.value.reproduce_steps || '',
-    expected_result: bug.value.expected_result || '',
-    actual_result: bug.value.actual_result || ''
+    expected_result: bugFieldHtml(bug.value.expected_result),
+    actual_result: bugFieldHtml(bug.value.actual_result)
   }
 }
 function defaultExecutionTime() {
@@ -383,24 +384,8 @@ async function submitCaseBug() {
     saving.value = false
   }
 }
-function buildReproduceText(execution, testCase) {
-  const rows = Array.isArray(execution?.steps_result_json) ? execution.steps_result_json : []
-  if (!rows.length) return testCase.expected_result || ''
-  return [
-    '[步骤]',
-    ...rows.map((row, index) => `${index + 1}. ${row.step || ''}`),
-    '',
-    '[结果]',
-    ...rows.map((row, index) => `${index + 1}. ${executionResultLabel(row.result)} ${row.actual || ''}`),
-    '',
-    '[期望]',
-    ...rows.map((row, index) => `${index + 1}. ${row.expected || ''}`)
-  ].join('\n')
-}
-function buildActualText(execution) {
-  const rows = Array.isArray(execution?.steps_result_json) ? execution.steps_result_json : []
-  return rows.map((row) => row.actual).filter(Boolean).join('\n')
-}
+
+
 function startEdit() {
   fillBugForm()
   editing.value = true

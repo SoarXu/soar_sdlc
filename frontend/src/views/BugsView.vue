@@ -77,8 +77,8 @@
           <el-form-item label="优先级"><el-select v-model="form.priority"><el-option v-for="option in priorityLevelOptions" :key="option.value" :label="option.label" :value="option.value"><RequirementPriorityBadge :value="option.value" /></el-option></el-select></el-form-item>
         </div>
         <el-form-item label="复现步骤"><RichTextPasteEditor v-model="form.reproduce_steps" /></el-form-item>
-        <el-form-item label="期望结果"><el-input v-model="form.expected_result" type="textarea" :rows="2" /></el-form-item>
-        <el-form-item label="实际结果"><el-input v-model="form.actual_result" type="textarea" :rows="2" /></el-form-item>
+        <el-form-item label="期望结果"><RichTextPasteEditor v-model="form.expected_result" /></el-form-item>
+        <el-form-item label="实际结果"><RichTextPasteEditor v-model="form.actual_result" /></el-form-item>
       </el-form>
       <template #footer><el-button @click="dialogVisible = false">取消</el-button><el-button type="primary" :loading="saving" @click="submitBug">保存</el-button></template>
     </el-dialog>

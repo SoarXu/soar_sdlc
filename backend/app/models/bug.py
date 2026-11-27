@@ -37,8 +37,8 @@ class Bug(Base):
         index=True,
     )
     reproduce_steps: Mapped[str | None] = mapped_column(Text().with_variant(MEDIUMTEXT, "mysql"), nullable=True)
-    expected_result: Mapped[str | None] = mapped_column(Text, nullable=True)
-    actual_result: Mapped[str | None] = mapped_column(Text, nullable=True)
+    expected_result: Mapped[str | None] = mapped_column(Text().with_variant(MEDIUMTEXT, "mysql"), nullable=True)
+    actual_result: Mapped[str | None] = mapped_column(Text().with_variant(MEDIUMTEXT, "mysql"), nullable=True)
     lifecycle_phase: Mapped[str] = mapped_column(String(32), default="development")
     resolution: Mapped[str | None] = mapped_column(String(64), nullable=True)
     resolve_time: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)

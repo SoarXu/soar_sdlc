@@ -50,8 +50,8 @@
         </el-form-item>
       </div>
       <el-form-item label="复现步骤"><RichTextPasteEditor v-model="form.reproduce_steps" /></el-form-item>
-      <el-form-item label="期望结果"><el-input v-model="form.expected_result" type="textarea" :rows="2" /></el-form-item>
-      <el-form-item label="实际结果"><el-input v-model="form.actual_result" type="textarea" :rows="2" /></el-form-item>
+      <el-form-item label="期望结果"><RichTextPasteEditor v-model="form.expected_result" /></el-form-item>
+      <el-form-item label="实际结果"><RichTextPasteEditor v-model="form.actual_result" /></el-form-item>
     </el-form>
     <template #footer>
       <el-button @click="visible = false">取消</el-button>
@@ -61,6 +61,7 @@
 </template>
 
 <script setup>
+import { bugFieldHtml } from '../../utils/bugRichText'
 import { computed, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 
@@ -136,8 +137,8 @@ async function load() {
       priority: item.priority || '3',
       proposer: item.proposer || '',
       reproduce_steps: item.reproduce_steps || '',
-      expected_result: item.expected_result || '',
-      actual_result: item.actual_result || ''
+      expected_result: bugFieldHtml(item.expected_result),
+      actual_result: bugFieldHtml(item.actual_result)
     })
   } catch (error) {
     showActionError(error, 'Bug 加载失败')

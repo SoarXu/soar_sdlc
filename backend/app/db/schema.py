@@ -60,6 +60,21 @@ def _ensure_test_case_rich_text_capacity(engine: Engine) -> None:
                 connection.execute(text(statement))
 
 
+def _ensure_bug_rich_text_capacity(engine: Engine) -> None:
+    if not _is_mysql_family(engine) or "bugs" not in inspect(engine).get_table_names():
+        return
+    columns = {column["name"]: column for column in inspect(engine).get_columns("bugs")}
+    statements = [
+        f"ALTER TABLE bugs MODIFY COLUMN {name} MEDIUMTEXT NULL"
+        for name in ("reproduce_steps", "expected_result", "actual_result")
+        if name in columns and columns[name]["type"].__class__.__name__.upper() in {"TEXT", "TINYTEXT"}
+    ]
+    if statements:
+        with engine.begin() as connection:
+            for statement in statements:
+                connection.execute(text(statement))
+
+
 def _format_program_name_duplicates(rows) -> str:
     groups: list[str] = []
     for row in rows:
@@ -817,6 +832,7 @@ def ensure_runtime_schema(engine: Engine) -> None:
                    "ALTER TABLE bugs ADD COLUMN source_project_id BIGINT UNSIGNED NULL COMMENT '来源项目 ID' AFTER project_id",
                    "CREATE INDEX idx_bugs_source_project ON bugs (source_project_id)")
     _ensure_work_item_proposer_text(engine, "bugs", "reporter_id")
+    _ensure_bug_rich_text_capacity(engine)
     _ensure_column(engine, "bugs", "workflow_definition_id",
                    "ALTER TABLE bugs ADD COLUMN workflow_definition_id BIGINT UNSIGNED NULL COMMENT 'workflow definition id' AFTER proposer",
                    "CREATE INDEX ix_bugs_workflow_definition_id ON bugs (workflow_definition_id)")

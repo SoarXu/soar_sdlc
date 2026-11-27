@@ -89,7 +89,7 @@
         <div v-else class="project-history-list">
           <div v-for="(item, index) in executions" :key="item.id" class="project-history-entry">
             <div class="project-history-line">
-              <span class="project-history-index">{{ index + 1 }}</span>
+              <span class="project-history-index">{{ executions.length - index }}</span>
               <span>{{ formatDateTime(item.execute_time) }}，执行结果为 {{ executionResultLabel(item.result) }}。</span>
             </div>
             <div class="project-history-detail">

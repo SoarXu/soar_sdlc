@@ -217,7 +217,7 @@
           </el-form-item>
         </div>
         <el-form-item label="重现步骤"><RichTextPasteEditor v-model="caseBugForm.reproduce_steps" /></el-form-item>
-        <el-form-item label="实际结果"><el-input v-model="caseBugForm.actual_result" type="textarea" :rows="2" /></el-form-item>
+        <el-form-item label="实际结果"><RichTextPasteEditor v-model="caseBugForm.actual_result" /></el-form-item>
       </el-form>
       <template #footer>
         <el-button @click="caseBugVisible = false">取消</el-button>
@@ -247,12 +247,13 @@
 </template>
 
 <script setup>
+import { executionBugActualHtml, executionBugReproduceHtml } from '../utils/bugRichText'
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 
 import { fetchWorkbenchItems } from '../api/dashboard'
-import { createBugFromTestCase, executeTestCase } from '../api/testCases'
+import { createBugFromTestCase, executeTestCase, fetchTestCaseExecutions } from '../api/testCases'
 import { fetchUsers } from '../api/users'
 import { fetchWorkflowTransitionsBatch } from '../api/workflowRuntime'
 import { workflowActionColumnWidth } from '../utils/workflowActionColumn'
@@ -508,15 +509,16 @@ function openCaseExecution(item) {
   caseExecutionVisible.value = true
 }
 
-function openCaseBug(item) {
+async function openCaseBug(item) {
+  const latest = (await fetchTestCaseExecutions(item.id)).data[0]
   selectedCase.value = item
   Object.assign(caseBugForm, {
     title: item.title || '',
     bug_type: DEFAULT_BUG_TYPE_KEY,
     severity: '3',
     priority: '3',
-    reproduce_steps: buildCaseReproduceText(item),
-    actual_result: executionResultLabel(item.last_execute_result)
+    reproduce_steps: executionBugReproduceHtml(latest, item),
+    actual_result: executionBugActualHtml(latest)
   })
   caseBugVisible.value = true
 }
@@ -556,20 +558,7 @@ async function submitCaseBug() {
   }
 }
 
-function buildCaseReproduceText(item) {
-  const steps = Array.isArray(item.steps_json) ? item.steps_json : []
-  if (!steps.length) return item.title || ''
-  return [
-    '[步骤]',
-    ...steps.map((step, index) => `${index + 1}. ${step.step || ''}`),
-    '',
-    '[预期]',
-    ...steps.map((step, index) => `${index + 1}. ${step.expected || ''}`),
-    '',
-    '[最近执行结果]',
-    executionResultLabel(item.last_execute_result)
-  ].join('\n')
-}
+
 
 async function loadWorkflowTransitions(data) {
   const runtimeItems = (data.items || []).filter((item) => shouldShowWorkflowActions(item))

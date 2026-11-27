@@ -379,7 +379,7 @@
           <el-form-item label="优先级"><el-select v-model="caseBugForm.priority"><el-option v-for="option in priorityLevelOptions" :key="option.value" :label="option.label" :value="option.value"><RequirementPriorityBadge :value="option.value" /></el-option></el-select></el-form-item>
         </div>
         <el-form-item label="重现步骤"><RichTextPasteEditor v-model="caseBugForm.reproduce_steps" /></el-form-item>
-        <el-form-item label="实际结果"><el-input v-model="caseBugForm.actual_result" type="textarea" :rows="2" /></el-form-item>
+        <el-form-item label="实际结果"><RichTextPasteEditor v-model="caseBugForm.actual_result" /></el-form-item>
       </el-form>
       <template #footer><el-button @click="caseBugVisible = false">取消</el-button><el-button type="primary" :loading="saving" @click="submitCaseBug">保存</el-button></template>
     </el-dialog>
@@ -387,6 +387,7 @@
 </template>
 
 <script setup>
+import { executionBugActualHtml as buildActualText, executionBugReproduceHtml as buildReproduceText } from '../utils/bugRichText'
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
@@ -865,24 +866,8 @@ async function openNextCaseAfterExecution(currentId, rows) {
   if (next) await openCaseExecution(next)
   else caseExecutionVisible.value = false
 }
-function buildReproduceText(execution, testCase) {
-  const rows = Array.isArray(execution?.steps_result_json) ? execution.steps_result_json : []
-  if (!rows.length) return testCase.expected_result || ''
-  return [
-    '[步骤]',
-    ...rows.map((row, index) => `${index + 1}. ${row.step || ''}`),
-    '',
-    '[结果]',
-    ...rows.map((row, index) => `${index + 1}. ${executionResultLabel(row.result)} ${row.actual || ''}`),
-    '',
-    '[期望]',
-    ...rows.map((row, index) => `${index + 1}. ${row.expected || ''}`)
-  ].join('\n')
-}
-function buildActualText(execution) {
-  const rows = Array.isArray(execution?.steps_result_json) ? execution.steps_result_json : []
-  return rows.map((row) => row.actual).filter(Boolean).join('\n')
-}
+
+
 </script>
 
 <style scoped>

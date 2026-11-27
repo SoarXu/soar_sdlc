@@ -229,7 +229,7 @@ def _build_reproduce_steps(test_case: TestCase, execution: TestCaseExecutionLog)
     lines = ["<p>[步骤]</p>", "<ol>"]
     for row in rows:
         if isinstance(row, dict):
-            lines.append(f"<li>{_escape_text(row.get('step'))}</li>")
+            lines.append(f"<li>{_execution_cell_html(row.get('step'), row.get('rich_content'))}</li>")
     lines.append("</ol>")
     lines.append("<p>[结果]</p>")
     lines.append("<ol>")
@@ -243,17 +243,29 @@ def _build_reproduce_steps(test_case: TestCase, execution: TestCaseExecutionLog)
     lines.append("<ol>")
     for row in rows:
         if isinstance(row, dict):
-            lines.append(f"<li>{_escape_text(row.get('expected'))}</li>")
+            lines.append(f"<li>{_execution_cell_html(row.get('expected'), row.get('rich_content'))}</li>")
     lines.append("</ol>")
     if not rows and test_case.expected_result:
-        lines.append(f"<p>{_escape_text(test_case.expected_result)}</p>")
+        lines.append(f"<p>{test_case.expected_result}</p>")
     return "".join(lines)
 
 
 def _build_actual_result(execution: TestCaseExecutionLog) -> str | None:
     rows = execution.steps_result_json if isinstance(execution.steps_result_json, list) else []
+    rows = [row for row in rows if isinstance(row, dict)]
+    if any(isinstance(row.get("actual_html"), str) and row["actual_html"].strip() for row in rows):
+        values = [
+            row["actual_html"] if isinstance(row.get("actual_html"), str) and row["actual_html"].strip()
+            else _escape_text(row.get("actual")).replace("\n", "<br>")
+            for row in rows
+        ]
+        return "<br>".join(value for value in values if value)
     actual_values = [str(row.get("actual")) for row in rows if isinstance(row, dict) and row.get("actual")]
     return "\n".join(actual_values) if actual_values else execution.result
+
+
+def _execution_cell_html(value, rich_content) -> str:
+    return str(value or "") if rich_content else _escape_text(value).replace("\n", "<br>")
 
 
 def _escape_text(value) -> str:

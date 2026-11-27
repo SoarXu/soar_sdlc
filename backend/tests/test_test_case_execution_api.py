@@ -92,6 +92,42 @@ def test_test_case_execution_records_history_and_latest_result(client: TestClien
     assert history.json()[0]["steps_result_json"][1]["actual"] == "test account locked"
 
 
+@pytest.mark.parametrize("include_result_payload", [False, True])
+def test_test_case_bug_preserves_screenshot_actual_result_and_large_evidence(client: TestClient, include_result_payload):
+    project_id = _create_project(client)
+    iteration = client.post("/api/v1/iterations", json={"project_ids": [project_id], "name": f"Evidence-{uuid4().hex[:8]}"})
+    assert iteration.status_code == 200, iteration.text
+    expected_html = '<span style="color: rgb(48, 49, 51)">显示批量删除按钮</span>'
+    case = client.post("/api/v1/test-cases", json={
+        "project_id": project_id, "iteration_id": iteration.json()["id"], "title": "Screenshot evidence",
+        "steps_content": "<p>勾选多个需求</p>", "expected_result": expected_html,
+    })
+    assert case.status_code == 200, case.text
+    case_id = case.json()["id"]
+    actual_html = '<p>按钮未显示</p><img src="data:image/png;base64,' + 'A' * 90000 + '">'
+    execution = client.post(f"/api/v1/test-cases/{case_id}/executions", json={"steps_result_json": [{
+        "step": "<p>勾选多个需求</p>", "expected": expected_html, "rich_content": True,
+        "result": "failed", "actual": "按钮未显示", "actual_html": actual_html,
+    }]})
+    assert execution.status_code == 200, execution.text
+    payload = {"title": "Bug with screenshot"}
+    if include_result_payload:
+        payload.update(actual_result=actual_html, expected_result=expected_html)
+    response = client.post(f"/api/v1/test-cases/{case_id}/bugs", json=payload)
+    assert response.status_code == 200, response.text
+    bug = response.json()
+    assert 'data:image/png;base64,' in bug["actual_result"]
+    assert len(bug["actual_result"]) > 65535
+    assert bug["expected_result"] == expected_html
+    assert '&lt;p&gt;勾选多个需求' not in bug["reproduce_steps"]
+    detail = client.get(f"/api/v1/bugs/{bug['id']}")
+    assert detail.status_code == 200, detail.text
+    assert detail.json()["actual_result"] == bug["actual_result"]
+    updated = client.patch(f"/api/v1/bugs/{bug['id']}", json={"actual_result": '<p>更新说明</p>' + actual_html})
+    assert updated.status_code == 200, updated.text
+    assert 'data:image/png;base64,' in updated.json()["actual_result"]
+
+
 def test_test_case_execution_result_failed_takes_precedence(client: TestClient):
     project_id = _create_project(client)
     case_id = _create_test_case(client, project_id)

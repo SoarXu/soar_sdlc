@@ -40,6 +40,57 @@ def _history(client, case_id):
     return response.json()
 
 
+def test_history_source_resolves_current_name_and_retains_deleted_run_name(client):
+    _, case_id, run_id, association_id = _case_and_run(client)
+    _execute(client, association_id, "failed", remark="Retained evidence")
+    original = _history(client, case_id)[0]
+    assert original["test_run_name"] == "Regression run"
+    assert original["test_run_deleted"] is False
+    renamed = client.patch(f"/api/v1/test-runs/{run_id}", json={"name": "Renamed regression run"})
+    assert renamed.status_code == 200, renamed.text
+    assert _history(client, case_id)[0]["test_run_name"] == "Renamed regression run"
+    deleted = client.delete(f"/api/v1/test-runs/{run_id}")
+    assert deleted.status_code in {200, 204}, deleted.text
+    retained = _history(client, case_id)
+    assert len(retained) == 1
+    assert retained[0]["test_run_id"] == run_id
+    assert retained[0]["test_run_name"] == "Renamed regression run"
+    assert retained[0]["test_run_deleted"] is True
+    assert retained[0]["steps_result_json"] == original["steps_result_json"]
+    assert retained[0]["result"] == original["result"]
+
+
+@pytest.mark.parametrize("unavailable", ["missing", "other_project"])
+def test_history_source_handles_unavailable_run_without_exposing_other_project_name(client, unavailable):
+    from app.models.test_case_execution import TestCaseExecutionLog
+    from app.models.test_run import TestRun
+
+    _, case_id, run_id, association_id = _case_and_run(client)
+    _execute(client, association_id, "passed")
+    history_id = _history(client, case_id)[0]["id"]
+    with SessionLocal() as db:
+        if unavailable == "missing":
+            db.get(TestCaseExecutionLog, history_id).test_run_id = 9223372036854775806
+        else:
+            db.get(TestRun, run_id).project_id = -1
+        db.commit()
+    history = _history(client, case_id)
+    assert len(history) == 1
+    assert history[0]["test_run_name"] is None
+    assert history[0]["test_run_deleted"] is True
+
+
+def test_direct_history_has_no_test_run_source_name(client):
+    _, case_id, _, _ = _case_and_run(client)
+    _post(client, f"test-cases/{case_id}/executions", {
+        "steps_result_json": [{"result": "passed"}],
+    })
+    history = _history(client, case_id)
+    assert history[0]["test_run_id"] is None
+    assert history[0]["test_run_name"] is None
+    assert history[0]["test_run_deleted"] is False
+
+
 @pytest.mark.parametrize("result", ["passed", "failed", "blocked", "ignored"])
 def test_run_execution_is_in_case_history_and_bug_uses_it(client, result):
     project_id, case_id, run_id, association_id = _case_and_run(client)

@@ -1,6 +1,7 @@
 from datetime import datetime
 
 from fastapi import HTTPException, status
+from sqlalchemy import and_
 from sqlalchemy.orm import Session
 
 from app.core.test_case_execution import calculate_execution_result as _calculate_execution_result
@@ -9,6 +10,7 @@ from app.models.bug import Bug
 from app.models.requirement import Requirement
 from app.models.test_case import TestCase
 from app.models.test_case_execution import TestCaseExecutionLog
+from app.models.test_run import TestRun
 from app.services.lifecycle_service import project_lifecycle_phase, requirement_lifecycle_phase
 from app.services.bug_service import _ensure_iteration_can_accept_bug
 from app.services.iteration_service import ensure_iteration_assignment_mutable
@@ -20,7 +22,7 @@ from app.services.work_item_iteration_history_service import move_work_item_to_i
 from app.services.workflow_state_service import initial_work_item_workflow_values
 from app.services.project_permission_service import visible_project_ids
 from app.services.test_case_execution_service import sync_latest_execution
-from app.views.test_case_view import BugFromTestCaseRequest, TestCaseCreate, TestCaseExecutionCreate, TestCaseUpdate
+from app.views.test_case_view import BugFromTestCaseRequest, TestCaseCreate, TestCaseExecutionCreate, TestCaseExecutionRead, TestCaseUpdate
 
 VALID_TEST_SCOPES = {
     "unit_test",
@@ -124,14 +126,22 @@ def create_test_case_execution(db: Session, test_case_id: int, payload: TestCase
     return execution
 
 
-def list_test_case_executions(db: Session, test_case_id: int) -> list[TestCaseExecutionLog]:
-    _get_active_test_case(db, test_case_id)
-    return (
-        db.query(TestCaseExecutionLog)
+def list_test_case_executions(db: Session, test_case_id: int) -> list[TestCaseExecutionRead]:
+    test_case = _get_active_test_case(db, test_case_id)
+    rows = (
+        db.query(TestCaseExecutionLog, TestRun.name, TestRun.deleted)
+        .outerjoin(TestRun, and_(TestRun.id == TestCaseExecutionLog.test_run_id, TestRun.project_id == test_case.project_id))
         .filter(TestCaseExecutionLog.test_case_id == test_case_id)
         .order_by(TestCaseExecutionLog.execute_time.desc(), TestCaseExecutionLog.id.desc())
         .all()
     )
+    return [
+        TestCaseExecutionRead.model_validate(execution).model_copy(update={
+            "test_run_name": run_name,
+            "test_run_deleted": bool(execution.test_run_id and (run_deleted is None or run_deleted)),
+        })
+        for execution, run_name, run_deleted in rows
+    ]
 
 
 def create_bug_from_test_case(

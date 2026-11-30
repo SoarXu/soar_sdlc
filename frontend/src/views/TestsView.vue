@@ -119,6 +119,7 @@
         <p>共执行 {{ caseExecutionHistory.length }} 次，失败 {{ failedExecutionCount }} 次</p>
         <el-collapse>
           <el-collapse-item v-for="item in caseExecutionHistory" :key="item.id" :title="executionHistoryTitle(item)" :name="item.id">
+            <template #title><span>{{ executionHistoryTitle(item) }}<TestRunHistorySource :execution="item" /></span></template>
             <el-table :data="item.steps_result_json || []" border>
               <el-table-column label="步骤" min-width="220"><template #default="{ row }"><div class="rich-text" v-html="safeExecutionCellHtml(row.step, row.rich_content)"></div></template></el-table-column>
               <el-table-column label="预期" min-width="220"><template #default="{ row }"><div class="rich-text" v-html="safeExecutionCellHtml(row.expected, row.rich_content)"></div></template></el-table-column>
@@ -179,7 +180,7 @@
             <el-table ref="runCaseTable" :key="runCaseSelectionRequest" :data="pagedRunCaseOptions" row-key="id" class="run-case-table" border stripe max-height="360" :row-class-name="({ row }) => row.already_added ? 'run-case-already-added' : ''" :empty-text="runCaseKeyword ? '没有匹配的测试用例' : '当前项目暂无测试用例'" @selection-change="handleRunCaseSelection">
               <el-table-column type="selection" :reserve-selection="true" :selectable="row => !savingRunCases && !row.already_added" width="48" />
               <el-table-column prop="id" label="编号" width="80" />
-              <el-table-column prop="title" label="用例标题" min-width="280" show-overflow-tooltip><template #default="{ row }"><el-tag v-if="row.already_added" type="info" size="small" class="run-case-added-tag">已加入</el-tag>{{ row.title }}</template></el-table-column>
+              <el-table-column prop="title" label="用例标题" min-width="280" show-overflow-tooltip />
               <el-table-column label="类型" width="110"><template #default="{ row }">{{ caseTypeOptions.find(option => option.value === row.case_type)?.label || '-' }}</template></el-table-column>
               <el-table-column label="最近结果" width="100"><template #default="{ row }">{{ executionResultLabel(row.last_execute_result) }}</template></el-table-column>
             </el-table>
@@ -204,6 +205,7 @@ import TestCaseImportDialog from '../components/TestCaseImportDialog.vue'
 import BatchDeleteButton from '../components/BatchDeleteButton.vue'
 import RichTextPasteEditor from '../components/RichTextPasteEditor.vue'
 import TestRunExecutionDialog from '../components/TestRunExecutionDialog.vue'
+import TestRunHistorySource from '../components/TestRunHistorySource.vue'
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
@@ -342,7 +344,7 @@ function requirementLabel(requirementId) {
 const failedExecutionCount = computed(() => caseExecutionHistory.value.filter((item) => item.result === 'failed').length)
 function formatDateTime(value) { return value ? new Date(value).toLocaleString('zh-CN', { hour12: false }) : '-' }
 function executionResultLabel(value) { return executionResultOptions.find((option) => option.value === value)?.label || '-' }
-function executionHistoryTitle(item) { return `${formatDateTime(item.execute_time)}，结果为 ${executionResultLabel(item.result)}${item.test_run_id ? '（测试单执行）' : ''}` }
+function executionHistoryTitle(item) { return `${formatDateTime(item.execute_time)}，结果为 ${executionResultLabel(item.result)}` }
 function canCreateBugFromCase(row) { return ['failed', 'blocked'].includes(row.last_execute_result) }
 function defaultExecutionTime() {
   const date = new Date()
@@ -522,8 +524,6 @@ async function openNextCaseAfterExecution(currentId, rows) {
   background: var(--el-fill-color-light);
   color: var(--el-text-color-secondary);
 }
-
-.run-case-added-tag { margin-right: 8px; }
 
 .run-case-picker-toolbar {
   display: flex;

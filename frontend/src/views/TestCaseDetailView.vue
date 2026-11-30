@@ -91,7 +91,7 @@
             <div class="project-history-line">
               <span class="project-history-index">{{ executions.length - index }}</span>
               <span>{{ formatDateTime(item.execute_time) }}，执行结果为 {{ executionResultLabel(item.result) }}。</span>
-              <router-link v-if="item.test_run_id" class="table-link" :to="`/test-runs/${item.test_run_id}`">来自测试单</router-link>
+              <TestRunHistorySource :execution="item" />
             </div>
             <div class="project-history-detail">
               <el-table :data="item.steps_result_json || []" border>
@@ -119,6 +119,7 @@ import { fetchTestCase, fetchTestCaseExecutions, updateTestCase } from '../api/t
 import { fetchUsers } from '../api/users'
 import LinkedTaskCreateButton from '../components/LinkedTaskCreateButton.vue'
 import RichTextPasteEditor from '../components/RichTextPasteEditor.vue'
+import TestRunHistorySource from '../components/TestRunHistorySource.vue'
 import { labelById, userLabel } from '../utils/referenceLabels'
 import { testRunFromCaseRoute } from '../utils/testRunDetail'
 import { safeExecutionActualHtml, displayedTestCaseSteps, safeExecutionCellHtml, safeTestCaseHtml, testCaseAuthoringPayload } from '../utils/testCaseRichText'

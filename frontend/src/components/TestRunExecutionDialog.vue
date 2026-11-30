@@ -36,6 +36,7 @@
           <p v-if="!history.length" class="run-execution-empty-history">暂无执行记录</p>
           <el-collapse v-else>
             <el-collapse-item v-for="item in history" :key="item.id" :name="item.id" :title="historyTitle(item)">
+              <template #title><span>{{ historyTitle(item) }}<TestRunHistorySource :execution="item" /></span></template>
               <el-table :data="item.steps_result_json || []" border>
                 <el-table-column label="步骤" min-width="200"><template #default="{ row }"><div class="rich-text" v-html="safeExecutionCellHtml(row.step, row.rich_content)"></div></template></el-table-column>
                 <el-table-column label="预期" min-width="200"><template #default="{ row }"><div class="rich-text" v-html="safeExecutionCellHtml(row.expected, row.rich_content)"></div></template></el-table-column>
@@ -69,6 +70,7 @@ import { showActionError } from '../utils/actionFeedback'
 import { createTestRunExecution } from '../utils/useTestRunExecution'
 import { safeExecutionActualHtml, safeExecutionCellHtml, safeTestCaseHtml, updateExecutionActual } from '../utils/testCaseRichText'
 import RichTextPasteEditor from './RichTextPasteEditor.vue'
+import TestRunHistorySource from './TestRunHistorySource.vue'
 
 const emit = defineEmits(['saved'])
 const state = createTestRunExecution({ fetchRun: fetchTestRun, fetchCase: fetchTestCase, fetchHistory: fetchTestCaseExecutions, saveCase: updateTestRunCase }, { onSaved: () => emit('saved') })
@@ -76,7 +78,7 @@ const { visible, loading, saving, run, total, currentIndex, current, testCase, h
 const body = ref(null)
 const resultOptions = [{ label: '通过', value: 'passed' }, { label: '失败', value: 'failed' }, { label: '阻塞', value: 'blocked' }, { label: '忽略', value: 'ignored' }]
 function resultLabel(result) { return resultOptions.find(option => option.value === result)?.label || '-' }
-function historyTitle(item) { return `${new Date(item.execute_time).toLocaleString('zh-CN', { hour12: false })}，结果为 ${resultLabel(item.result)}${item.test_run_id ? '（测试单执行）' : ''}` }
+function historyTitle(item) { return `${new Date(item.execute_time).toLocaleString('zh-CN', { hour12: false })}，结果为 ${resultLabel(item.result)}` }
 async function saveCurrent() {
   try { await state.save() } catch (error) { showActionError(error, '执行结果保存失败，已保留当前填写内容') }
 }

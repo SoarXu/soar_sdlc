@@ -82,6 +82,8 @@ class TestCaseExecutionRead(BaseModel):
     test_case_id: int
     test_run_id: int | None = None
     test_run_case_id: int | None = None
+    test_run_name: str | None = None
+    test_run_deleted: bool = False
     executor_id: int | None = None
     execute_time: datetime
     result: str

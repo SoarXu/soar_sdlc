@@ -602,6 +602,7 @@
         <p>共执行 {{ caseExecutionHistory.length }} 次，失败 {{ failedExecutionCount }} 次</p>
         <el-collapse>
           <el-collapse-item v-for="item in caseExecutionHistory" :key="item.id" :title="executionHistoryTitle(item)" :name="item.id">
+            <template #title><span>{{ executionHistoryTitle(item) }}<TestRunHistorySource :execution="item" /></span></template>
             <el-table :data="item.steps_result_json || []" border>
               <el-table-column label="步骤" min-width="220"><template #default="{ row }"><div class="rich-text" v-html="safeExecutionCellHtml(row.step, row.rich_content)"></div></template></el-table-column>
               <el-table-column label="预期" min-width="220"><template #default="{ row }"><div class="rich-text" v-html="safeExecutionCellHtml(row.expected, row.rich_content)"></div></template></el-table-column>
@@ -648,7 +649,7 @@
             <el-table ref="runCaseTable" :key="runCaseSelectionRequest" :data="pagedRunCaseOptions" row-key="id" class="run-case-table" border stripe max-height="360" :row-class-name="({ row }) => row.already_added ? 'run-case-already-added' : ''" :empty-text="runCaseKeyword ? '没有匹配的测试用例' : '当前项目暂无测试用例'" @selection-change="handleRunCaseSelection">
               <el-table-column type="selection" :reserve-selection="true" :selectable="row => !savingRunCases && !row.already_added" width="48" />
               <el-table-column prop="id" label="编号" width="80" />
-              <el-table-column prop="title" label="用例标题" min-width="280" show-overflow-tooltip><template #default="{ row }"><el-tag v-if="row.already_added" type="info" size="small" class="run-case-added-tag">已加入</el-tag>{{ row.title }}</template></el-table-column>
+              <el-table-column prop="title" label="用例标题" min-width="280" show-overflow-tooltip />
               <el-table-column label="类型" width="110"><template #default="{ row }">{{ optionLabel(caseTypeOptions, row.case_type) }}</template></el-table-column>
               <el-table-column label="最近结果" width="100"><template #default="{ row }">{{ executionResultLabel(row.last_execute_result) }}</template></el-table-column>
             </el-table>
@@ -733,6 +734,7 @@ import WorkflowActionButtons from '../components/WorkflowActionButtons.vue'
 import BatchAssignmentBar from '../components/BatchAssignmentBar.vue'
 import TestCaseImportDialog from '../components/TestCaseImportDialog.vue'
 import TestRunExecutionDialog from '../components/TestRunExecutionDialog.vue'
+import TestRunHistorySource from '../components/TestRunHistorySource.vue'
 import RequirementImportDialog from '../components/RequirementImportDialog.vue'
 import BatchDeleteButton from '../components/BatchDeleteButton.vue'
 import BusinessComponentSelect from '../components/work-items/BusinessComponentSelect.vue'
@@ -1285,7 +1287,7 @@ function testCaseRequirementLabel(requirementId) {
   if (!requirementId) return '-'
   return projectRequirementOptions.value.find((item) => item.id === requirementId)?.title || '-'
 }
-function executionHistoryTitle(item) { return `${formatDateTime(item.execute_time)}，结果为 ${executionResultLabel(item.result)}${item.test_run_id ? '（测试单执行）' : ''}` }
+function executionHistoryTitle(item) { return `${formatDateTime(item.execute_time)}，结果为 ${executionResultLabel(item.result)}` }
 function defaultExecutionTime() {
   const date = new Date()
   const pad = (value) => String(value).padStart(2, '0')
@@ -1874,8 +1876,6 @@ async function openNextCaseAfterExecution(currentId, rows) {
   background: var(--el-fill-color-light);
   color: var(--el-text-color-secondary);
 }
-
-.run-case-added-tag { margin-right: 8px; }
 
 @media (max-width: 640px) {
   .run-case-meta { grid-template-columns: minmax(0, 1fr); gap: 0; }

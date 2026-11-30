@@ -131,7 +131,13 @@ def patch_test_case(
 
 
 @router.get("/{test_case_id}/executions", response_model=list[TestCaseExecutionRead])
-def get_test_case_executions(test_case_id: int, db: Session = Depends(get_db)):
+def get_test_case_executions(
+    test_case_id: int,
+    db: Session = Depends(get_db),
+    current_user: User | None = Depends(get_optional_current_user),
+):
+    test_case = get_test_case(db, test_case_id)
+    ensure_project_view_permission(db, test_case.project_id, current_user)
     return list_test_case_executions(db, test_case_id)
 
 

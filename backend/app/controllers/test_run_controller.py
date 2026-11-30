@@ -14,6 +14,7 @@ from app.services.bug_service import create_bug_from_test_run_case
 from app.services.test_run_service import (
     create_test_run,
     delete_test_run,
+    get_test_run_detail,
     list_test_run_cases,
     list_test_runs,
     select_test_cases,
@@ -26,6 +27,7 @@ from app.views.test_run_view import (
     TestRunCaseRead,
     TestRunCaseUpdate,
     TestRunCreate,
+    TestRunDetailRead,
     TestRunRead,
     TestRunUpdate,
 )
@@ -37,6 +39,15 @@ router = APIRouter()
 @router.get("/test-runs", response_model=list[TestRunRead])
 def get_test_runs(db: Session = Depends(get_db), current_user: User | None = Depends(get_optional_current_user)):
     return list_test_runs(db, current_user)
+
+
+@router.get("/test-runs/{test_run_id}", response_model=TestRunDetailRead)
+def get_test_run(
+    test_run_id: int,
+    db: Session = Depends(get_db),
+    current_user: User | None = Depends(get_optional_current_user),
+):
+    return get_test_run_detail(db, test_run_id, current_user)
 
 
 @router.post("/test-runs", response_model=TestRunRead)

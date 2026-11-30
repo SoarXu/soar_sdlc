@@ -3,6 +3,8 @@ from datetime import datetime
 from fastapi import HTTPException, status
 from sqlalchemy.orm import Session
 
+from app.core.test_case_execution import calculate_execution_result as _calculate_execution_result
+
 from app.models.bug import Bug
 from app.models.requirement import Requirement
 from app.models.test_case import TestCase
@@ -17,6 +19,7 @@ from app.services.user_service import user_display_name
 from app.services.work_item_iteration_history_service import move_work_item_to_iteration
 from app.services.workflow_state_service import initial_work_item_workflow_values
 from app.services.project_permission_service import visible_project_ids
+from app.services.test_case_execution_service import sync_latest_execution
 from app.views.test_case_view import BugFromTestCaseRequest, TestCaseCreate, TestCaseExecutionCreate, TestCaseUpdate
 
 VALID_TEST_SCOPES = {
@@ -101,7 +104,9 @@ def delete_test_case(db: Session, test_case_id: int) -> None:
 
 
 def create_test_case_execution(db: Session, test_case_id: int, payload: TestCaseExecutionCreate) -> TestCaseExecutionLog:
-    test_case = _get_active_test_case(db, test_case_id)
+    test_case = db.query(TestCase).filter(TestCase.id == test_case_id, TestCase.deleted == 0).with_for_update().populate_existing().first()
+    if not test_case:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Test case not found")
     steps_result = payload.steps_result_json or []
     result = _calculate_execution_result(steps_result)
     execute_time = payload.execute_time or datetime.now()
@@ -112,9 +117,8 @@ def create_test_case_execution(db: Session, test_case_id: int, payload: TestCase
         result=result,
         steps_result_json=steps_result,
     )
-    test_case.last_execute_time = execute_time
-    test_case.last_execute_result = result
     db.add(execution)
+    sync_latest_execution(db, test_case)
     db.commit()
     db.refresh(execution)
     return execution
@@ -210,18 +214,6 @@ def _get_active_test_case(db: Session, test_case_id: int) -> TestCase:
     if not test_case:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Test case not found")
     return test_case
-
-
-def _calculate_execution_result(steps_result: dict | list | None) -> str:
-    rows = steps_result if isinstance(steps_result, list) else []
-    values = [row.get("result") for row in rows if isinstance(row, dict)]
-    if "failed" in values:
-        return "failed"
-    if "blocked" in values:
-        return "blocked"
-    if values and all(value == "ignored" for value in values):
-        return "ignored"
-    return "passed"
 
 
 def _build_reproduce_steps(test_case: TestCase, execution: TestCaseExecutionLog) -> str:

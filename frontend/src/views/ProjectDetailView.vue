@@ -303,11 +303,11 @@
             </div>
             <el-table :data="pagedProjectTestRuns" stripe width="100%">
               <el-table-column prop="id" label="ID" width="80" />
-              <el-table-column prop="name" label="测试单名称" min-width="180" show-overflow-tooltip />
+              <el-table-column label="测试单名称" min-width="180" show-overflow-tooltip><template #default="{ row }"><router-link class="table-link" :to="{ name: 'test-run-detail', params: { id: row.id }, query: { ...route.query, from: 'project', projectId: String(projectId), tab: 'tests', test_tab: 'runs' } }">{{ row.name }}</router-link></template></el-table-column>
               <el-table-column label="迭代" width="160"><template #default="{ row }">{{ labelById(projectIterationOptions, row.iteration_id) }}</template></el-table-column>
               <el-table-column label="测试人" width="140"><template #default="{ row }">{{ userLabel(users, row.test_owner_id) }}</template></el-table-column>
               <el-table-column label="状态" width="110"><template #default="{ row }">{{ testRunStatusLabel(row.status) }}</template></el-table-column>
-              <el-table-column label="操作" width="220" fixed="right"><template #default="{ row }"><el-button v-if="canManageCurrentTestCase" link type="primary" @click="openRunEdit(row)">编辑</el-button><el-button v-if="canManageCurrentTestCase" link type="success" @click="openRunCaseSelection(row)">选用例</el-button><el-popconfirm v-if="canManageCurrentTestCase" title="确认删除该测试单？" @confirm="removeRun(row.id)"><template #reference><el-button link type="danger">删除</el-button></template></el-popconfirm></template></el-table-column>
+              <el-table-column label="操作" width="260" fixed="right"><template #default="{ row }"><el-button v-if="canManageCurrentTestCase" link type="primary" @click="openRunEdit(row)">编辑</el-button><el-button v-if="canManageCurrentTestCase" link type="success" @click="openRunCaseSelection(row)">选用例</el-button><el-button v-if="canManageCurrentTestCase" link type="warning" @click="runExecutionDialog.open(row)">执行</el-button><el-popconfirm v-if="canManageCurrentTestCase" title="确认删除该测试单？" @confirm="removeRun(row.id)"><template #reference><el-button link type="danger">删除</el-button></template></el-popconfirm></template></el-table-column>
             </el-table>
             <div class="table-pagination">
               <el-pagination
@@ -645,15 +645,15 @@
               <span class="run-case-selection-count">已选 <strong>{{ runCaseSelectionForm.test_case_ids.length }}</strong> 条</span>
               <el-button link type="primary" :disabled="!runCaseSelectionForm.test_case_ids.length || savingRunCases" @click="clearRunCaseSelection">清空已选</el-button>
             </div>
-            <el-table ref="runCaseTable" :key="runCaseSelectionRequest" :data="pagedRunCaseOptions" row-key="id" class="run-case-table" border stripe max-height="360" :empty-text="runCaseKeyword ? '没有匹配的测试用例' : '当前项目暂无测试用例'" @selection-change="handleRunCaseSelection">
-              <el-table-column type="selection" :reserve-selection="true" :selectable="() => !savingRunCases" width="48" />
+            <el-table ref="runCaseTable" :key="runCaseSelectionRequest" :data="pagedRunCaseOptions" row-key="id" class="run-case-table" border stripe max-height="360" :row-class-name="({ row }) => row.already_added ? 'run-case-already-added' : ''" :empty-text="runCaseKeyword ? '没有匹配的测试用例' : '当前项目暂无测试用例'" @selection-change="handleRunCaseSelection">
+              <el-table-column type="selection" :reserve-selection="true" :selectable="row => !savingRunCases && !row.already_added" width="48" />
               <el-table-column prop="id" label="编号" width="80" />
-              <el-table-column prop="title" label="用例标题" min-width="280" show-overflow-tooltip />
+              <el-table-column prop="title" label="用例标题" min-width="280" show-overflow-tooltip><template #default="{ row }"><el-tag v-if="row.already_added" type="info" size="small" class="run-case-added-tag">已加入</el-tag>{{ row.title }}</template></el-table-column>
               <el-table-column label="类型" width="110"><template #default="{ row }">{{ optionLabel(caseTypeOptions, row.case_type) }}</template></el-table-column>
               <el-table-column label="最近结果" width="100"><template #default="{ row }">{{ executionResultLabel(row.last_execute_result) }}</template></el-table-column>
             </el-table>
             <div class="run-case-picker-footer">
-              <span>勾选用例加入测试单，翻页或搜索后保留已选项</span>
+              <span>已加入用例不可重复选择，翻页或搜索后保留本次已选项</span>
               <el-pagination v-model:current-page="runCasePage" v-model:page-size="runCasePageSize" :page-sizes="runCasePageSizes" :total="runCaseTotal" layout="total, sizes, prev, pager, next" :disabled="savingRunCases" />
             </div>
           </div>
@@ -676,6 +676,7 @@
 
     <RequirementImportDialog ref="requirementImportDialog" @completed="refreshAfterMutation" />
     <TestCaseImportDialog ref="testCaseImportDialog" :projects="[project]" :requirements="projectRequirementOptions" :iterations="iterations" lock-project @completed="refreshAfterMutation" />
+    <TestRunExecutionDialog ref="runExecutionDialog" @saved="refreshAfterMutation" />
   </section>
 </template>
 
@@ -719,7 +720,7 @@ import {
 } from '../api/requirements'
 import { createTask, deleteTask, fetchTaskStatusOperations, fetchTasks, updateTask } from '../api/tasks'
 import { createBugFromTestCase, createTestCase, deleteTestCase, executeTestCase, fetchTestCaseExecutions, updateTestCase } from '../api/testCases'
-import { createTestRun, deleteTestRun, selectTestCases, updateTestRun } from '../api/testRuns'
+import { createTestRun, deleteTestRun, fetchTestRun, selectTestCases, updateTestRun } from '../api/testRuns'
 import { fetchUsers } from '../api/users'
 import { fetchRoles } from '../api/roles'
 import { fetchAssigneeRuleConfigs } from '../api/assigneeRuleConfigs'
@@ -731,6 +732,7 @@ import { safeExecutionActualHtml, updateExecutionActual, displayedTestCaseSteps,
 import WorkflowActionButtons from '../components/WorkflowActionButtons.vue'
 import BatchAssignmentBar from '../components/BatchAssignmentBar.vue'
 import TestCaseImportDialog from '../components/TestCaseImportDialog.vue'
+import TestRunExecutionDialog from '../components/TestRunExecutionDialog.vue'
 import RequirementImportDialog from '../components/RequirementImportDialog.vue'
 import BatchDeleteButton from '../components/BatchDeleteButton.vue'
 import BusinessComponentSelect from '../components/work-items/BusinessComponentSelect.vue'
@@ -746,7 +748,7 @@ import { deriveTaskBranch, TASK_BRANCH_OPTIONS, taskBranchLabel } from '../utils
 import { DEFAULT_BUG_TYPE_KEY } from '../utils/bugTypeOptions'
 import { useBugTypes } from '../utils/useBugTypes'
 import { usePagination } from '../utils/usePagination'
-import { filterRunCaseOptions, projectMemberUsers } from '../utils/testRunSelection'
+import { filterRunCaseOptions, markAddedRunCaseOptions, projectMemberUsers } from '../utils/testRunSelection'
 import { canSelectForBatchAssignment } from '../utils/batchAssignmentSelection'
 import { deliveryIterations, requirementIterationLabel, requirementIterationOptions } from '../utils/requirementIterations'
 import { requirementEditPayload } from '../utils/requirementEditPayload'
@@ -761,6 +763,7 @@ const activeTab = ref(normalizeProjectTab(route.query.tab))
 const settingsTab = ref(normalizeSettingsTab(route.query.settingsTab))
 const testTab = ref(parseProjectDetailRouteState(route.query).testTab)
 const testCaseImportDialog = ref(null)
+const runExecutionDialog = ref(null)
 const project = ref({})
 const projects = ref([])
 const programs = ref([])
@@ -1282,7 +1285,7 @@ function testCaseRequirementLabel(requirementId) {
   if (!requirementId) return '-'
   return projectRequirementOptions.value.find((item) => item.id === requirementId)?.title || '-'
 }
-function executionHistoryTitle(item) { return `${formatDateTime(item.execute_time)}，结果为 ${executionResultLabel(item.result)}` }
+function executionHistoryTitle(item) { return `${formatDateTime(item.execute_time)}，结果为 ${executionResultLabel(item.result)}${item.test_run_id ? '（测试单执行）' : ''}` }
 function defaultExecutionTime() {
   const date = new Date()
   const pad = (value) => String(value).padStart(2, '0')
@@ -1486,6 +1489,8 @@ async function openRunCaseSelection(row) {
   runCaseSelectionVisible.value = true
   runCaseSelectionLoading.value = true
   try {
+    const { data: runDetail } = await fetchTestRun(row.id)
+    if (request !== runCaseSelectionRequest || !runCaseSelectionVisible.value) return
     const options = []
     let page = 1
     while (true) {
@@ -1495,7 +1500,7 @@ async function openRunCaseSelection(row) {
       if (!data.items.length || options.length >= data.total) break
       page += 1
     }
-    runCaseOptions.value = options
+    runCaseOptions.value = markAddedRunCaseOptions(options, runDetail.cases)
   } catch (error) {
     if (request === runCaseSelectionRequest && runCaseSelectionVisible.value) {
       runCaseSelectionVisible.value = false
@@ -1524,7 +1529,7 @@ async function submitRunCaseSelection() {
   }
 }
 function handleRunCaseSelection(rows) {
-  runCaseSelectionForm.test_case_ids = rows.map(row => row.id)
+  runCaseSelectionForm.test_case_ids = rows.filter(row => !row.already_added).map(row => row.id)
 }
 function clearRunCaseSelection() {
   runCaseTable.value?.clearSelection()
@@ -1864,6 +1869,13 @@ async function openNextCaseAfterExecution(currentId, rows) {
   color: var(--el-text-color-secondary);
   font-size: 12px;
 }
+
+:deep(.run-case-table .run-case-already-added > td.el-table__cell) {
+  background: var(--el-fill-color-light);
+  color: var(--el-text-color-secondary);
+}
+
+.run-case-added-tag { margin-right: 8px; }
 
 @media (max-width: 640px) {
   .run-case-meta { grid-template-columns: minmax(0, 1fr); gap: 0; }

@@ -1,6 +1,7 @@
 from datetime import date, datetime
+from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.views.task_view import LinkedTaskSummary
 
@@ -53,9 +54,20 @@ class SelectTestCasesRequest(BaseModel):
 
 class TestRunCaseUpdate(BaseModel):
     tester_id: int | None = None
-    result: str | None = None
+    result: Literal["not_run", "passed", "failed", "blocked", "ignored"] | None = None
     execute_time: datetime | None = None
     remark: str | None = None
+    steps_result_json: list[dict] | None = Field(default=None, min_length=1)
+
+    @field_validator("steps_result_json")
+    @classmethod
+    def validate_step_results(cls, rows):
+        if rows is not None and any(
+            not isinstance(row.get("result"), str) or row["result"] not in {"passed", "failed", "blocked", "ignored"}
+            for row in rows
+        ):
+            raise ValueError("每个步骤必须选择有效的测试结果")
+        return rows
 
 
 class TestRunCaseRead(BaseModel):
@@ -70,3 +82,17 @@ class TestRunCaseRead(BaseModel):
     remark: str | None = None
     create_time: datetime | None = None
     update_time: datetime | None = None
+
+
+class TestRunSelectedCaseRead(TestRunCaseRead):
+    title: str | None = None
+    case_type: str | None = None
+    tester_name: str | None = None
+    test_case_available: bool = False
+
+
+class TestRunDetailRead(TestRunRead):
+    project_name: str | None = None
+    iteration_name: str | None = None
+    test_owner_name: str | None = None
+    cases: list[TestRunSelectedCaseRead] = Field(default_factory=list)

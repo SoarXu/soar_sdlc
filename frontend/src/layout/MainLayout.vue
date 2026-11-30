@@ -122,6 +122,7 @@ const backendVersion = ref(null)
 const versionStatus = computed(() => releaseStatus(frontendVersion, backendVersion.value))
 const activeMenuIndex = computed(() => {
   if (route.path === '/' || route.path === '/dashboard') return workbenchTarget.value
+  if (route.name === 'test-run-detail') return '/tests'
   return activeAdminMenuIndex(route.path) || route.path
 })
 

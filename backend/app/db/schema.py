@@ -988,5 +988,20 @@ def ensure_runtime_schema(engine: Engine) -> None:
     _ensure_column(engine, "users", "must_change_password",
                    "ALTER TABLE users ADD COLUMN must_change_password TINYINT(1) NOT NULL DEFAULT 0 COMMENT '是否需要修改密码' AFTER is_active")
 
+    if _is_mysql_family(engine) and "test_case_execution_log" in inspect(engine).get_table_names():
+        from app.db.test_run_history import backfill_test_run_execution_history
+
+        _ensure_column(engine, "test_case_execution_log", "test_run_id",
+                       "ALTER TABLE test_case_execution_log ADD COLUMN test_run_id BIGINT NULL")
+        _ensure_column(engine, "test_case_execution_log", "test_run_case_id",
+                       "ALTER TABLE test_case_execution_log ADD COLUMN test_run_case_id BIGINT NULL")
+        indexes = {item["name"] for item in inspect(engine).get_indexes("test_case_execution_log")}
+        with engine.begin() as connection:
+            if "ix_test_case_execution_log_test_run_case_id" not in indexes:
+                connection.execute(text("CREATE INDEX ix_test_case_execution_log_test_run_case_id ON test_case_execution_log (test_run_case_id)"))
+            if "ix_test_case_execution_log_case_time" not in indexes:
+                connection.execute(text("CREATE INDEX ix_test_case_execution_log_case_time ON test_case_execution_log (test_case_id, execute_time, id)"))
+            backfill_test_run_execution_history(connection)
+
     for relationship in WORKFLOW_FOREIGN_KEYS:
         _ensure_foreign_key(engine, *relationship)

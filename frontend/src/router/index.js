@@ -21,6 +21,7 @@ import RolesView from '../views/RolesView.vue'
 import TaskDetailView from '../views/TaskDetailView.vue'
 import TasksView from '../views/TasksView.vue'
 import TestCaseDetailView from '../views/TestCaseDetailView.vue'
+import TestRunDetailView from '../views/TestRunDetailView.vue'
 import TestsView from '../views/TestsView.vue'
 import WorkflowView from '../views/WorkflowView.vue'
 
@@ -48,6 +49,7 @@ const routes = [
       { path: 'requirements/:id', name: 'requirement-detail', component: RequirementDetailView },
       { path: 'tasks/:id', name: 'task-detail', component: TaskDetailView },
       { path: 'test-cases/:id', name: 'test-case-detail', component: TestCaseDetailView },
+      { path: 'test-runs/:id', name: 'test-run-detail', component: TestRunDetailView },
       { path: 'bugs/:id', name: 'bug-detail', component: BugDetailView },
       { path: 'iterations', name: 'iterations', component: IterationsView },
       { path: 'iterations/:id', name: 'iteration-detail', component: IterationDetailView },

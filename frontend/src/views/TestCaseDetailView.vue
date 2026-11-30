@@ -91,6 +91,7 @@
             <div class="project-history-line">
               <span class="project-history-index">{{ executions.length - index }}</span>
               <span>{{ formatDateTime(item.execute_time) }}，执行结果为 {{ executionResultLabel(item.result) }}。</span>
+              <router-link v-if="item.test_run_id" class="table-link" :to="`/test-runs/${item.test_run_id}`">来自测试单</router-link>
             </div>
             <div class="project-history-detail">
               <el-table :data="item.steps_result_json || []" border>
@@ -119,6 +120,7 @@ import { fetchUsers } from '../api/users'
 import LinkedTaskCreateButton from '../components/LinkedTaskCreateButton.vue'
 import RichTextPasteEditor from '../components/RichTextPasteEditor.vue'
 import { labelById, userLabel } from '../utils/referenceLabels'
+import { testRunFromCaseRoute } from '../utils/testRunDetail'
 import { safeExecutionActualHtml, displayedTestCaseSteps, safeExecutionCellHtml, safeTestCaseHtml, testCaseAuthoringPayload } from '../utils/testCaseRichText'
 
 const route = useRoute()
@@ -166,6 +168,11 @@ function testScopeLabel(values) { return (values || []).filter(Boolean).map((val
 function executionResultLabel(value) { return optionLabel(executionResultOptions, value) }
 function formatDateTime(value) { return value ? new Date(value).toLocaleString('zh-CN', { hour12: false }) : '-' }
 function goBack() {
+  const testRunRoute = testRunFromCaseRoute(route.query)
+  if (testRunRoute) {
+    router.push(testRunRoute)
+    return
+  }
   if (route.query.from === 'dashboard') {
     router.push({ name: 'dashboard' })
     return

@@ -9,3 +9,8 @@ export function filterRunCaseOptions(cases, search) {
   const keyword = search.trim().toLowerCase()
   return cases.filter(item => !keyword || String(item.id).includes(keyword) || (item.title || '').toLowerCase().includes(keyword))
 }
+
+export function markAddedRunCaseOptions(cases, runCases) {
+  const addedIds = new Set(runCases.map(item => Number(item.test_case_id)))
+  return cases.map(item => ({ ...item, already_added: addedIds.has(Number(item.id)) }))
+}

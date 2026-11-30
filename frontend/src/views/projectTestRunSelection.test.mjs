@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { ref, reactive } from 'vue'
+import { markAddedRunCaseOptions } from '../utils/testRunSelection.js'
 
 const source = (await readFile(new URL('./ProjectDetailView.vue', import.meta.url), 'utf8')).replace(/\r\n/g, '\n')
 const logic = source.match(/async function openRunCaseSelection\(row\) \{[\s\S]*?\n\}\nasync function submitRunCaseSelection\(\) \{[\s\S]*?\n\}/)?.[0]
@@ -18,11 +19,14 @@ let fetchPage = async (_id, params) => ({ data: { items: params.page === 1
   ? Array.from({ length: 100 }, (_, index) => ({ id: index + 1, project_id: 19418 }))
   : [{ id: 101, project_id: 19418 }], total: 101 } })
 let saveCases = async () => {}
+let fetchRun = async id => ({ data: { id, cases: id === 952 ? [{ test_case_id: 1 }, { test_case_id: 100 }] : [] } })
 const dependencies = {
+  markAddedRunCaseOptions,
   selectedTestRun, runCaseSelectionVisible, runCaseSelectionLoading, savingRunCases,
   runCaseOptions, runCaseSelectionForm, canManageCurrentTestCase,
   runCaseKeyword: ref(''), runCasePage: ref(1), runCaseTesterOptions: ref([{ id: 48 }]),
   fetchProjectTestCases: async (id, params) => { requests.push({ id, params }); return fetchPage(id, params) },
+  fetchTestRun: id => fetchRun(id),
   selectTestCases: async (id, payload) => { submissions.push({ id, payload }); return saveCases() },
   ElMessage: { warning: text => messages.push(text), success: text => messages.push(text), error: text => messages.push(text) },
   actionErrorMessage: error => error?.apiMessage || ''
@@ -33,6 +37,7 @@ const { openRunCaseSelection, submitRunCaseSelection } = new Function(...Object.
 await openRunCaseSelection({ id: 952, project_id: 19418, name: '1.0.1测试' })
 assert.equal(runCaseSelectionVisible.value, true)
 assert.equal(runCaseOptions.value.length, 101, 'all project pages are available, including cases outside the current list page')
+assert.deepEqual(runCaseOptions.value.filter(item => item.already_added).map(item => item.id), [1, 100], 'retain and mark cases already in this run across every project page')
 assert.deepEqual(requests, [1, 2].map(page => ({ id: 19418, params: { page, page_size: 100 } })))
 assert.equal(runCaseSelectionLoading.value, false)
 await submitRunCaseSelection()
@@ -50,6 +55,7 @@ assert.equal(runCaseSelectionVisible.value, false)
 assert.equal(savingRunCases.value, false)
 
 await openRunCaseSelection({ id: 953, project_id: 19418, name: '另一测试单' })
+assert.equal(runCaseOptions.value.some(item => item.already_added), false, 'other runs must use their own associations')
 assert.deepEqual(runCaseSelectionForm.test_case_ids, [])
 assert.equal(runCaseSelectionForm.tester_id, null, 'opening another run clears the previous executor')
 runCaseSelectionForm.test_case_ids = [3]
@@ -71,11 +77,20 @@ let resolveFirst
 fetchPage = async id => id === 1 ? new Promise(resolve => { resolveFirst = resolve })
   : { data: { items: [{ id: 20, project_id: 2 }], total: 1 } }
 const earlier = openRunCaseSelection({ id: 1, project_id: 1 })
+await Promise.resolve() // Let the run-detail request finish before the project-page request is superseded.
 await openRunCaseSelection({ id: 2, project_id: 2 })
 resolveFirst({ data: { items: [{ id: 10, project_id: 1 }], total: 1 } })
 await earlier
 assert.equal(selectedTestRun.value.id, 2)
 assert.deepEqual(runCaseOptions.value.map(item => item.id), [20])
+
+fetchRun = async () => { throw new Error('detail failed') }
+const pageRequestsBeforeFailure = requests.length
+await openRunCaseSelection({ id: 952, project_id: 19418 })
+assert.equal(runCaseSelectionVisible.value, false, 'cannot offer selectable cases when current associations failed to load')
+assert.deepEqual(runCaseOptions.value, [])
+assert.equal(requests.length, pageRequestsBeforeFailure)
+assert.equal(runCaseSelectionLoading.value, false)
 
 canManageCurrentTestCase.value = false
 const requestCount = requests.length

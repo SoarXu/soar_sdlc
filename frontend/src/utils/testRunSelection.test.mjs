@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { projectMemberUsers, filterRunCaseOptions } from './testRunSelection.js'
+import { projectMemberUsers, filterRunCaseOptions, markAddedRunCaseOptions } from './testRunSelection.js'
 
 const users = [
   { id: 1, full_name: '项目成员' }, { id: 2, full_name: '其他项目成员' },
@@ -18,4 +18,10 @@ assert.deepEqual(filterRunCaseOptions(cases, '1435'), [cases[1]])
 assert.deepEqual(filterRunCaseOptions(cases, 'login'), [cases[1]])
 assert.deepEqual(filterRunCaseOptions(cases, ''), cases)
 assert.deepEqual(filterRunCaseOptions(cases, '不存在'), [])
+const marked = markAddedRunCaseOptions(cases, [{ test_case_id: '1434' }, { test_case_id: 9000 }])
+assert.equal(marked.length, cases.length, 'keep existing cases visible')
+assert.deepEqual(marked.map(item => item.already_added), [true, false])
+assert.equal(cases[0].already_added, undefined, 'selection state must not mutate library rows')
+assert.equal(filterRunCaseOptions(marked, '1434')[0].already_added, true, 'search must retain disabled state')
+assert.deepEqual(markAddedRunCaseOptions(cases, []).map(item => item.already_added), [false, false])
 console.log('test run case search and project executor membership passed')

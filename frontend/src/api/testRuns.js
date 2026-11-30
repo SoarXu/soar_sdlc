@@ -4,6 +4,10 @@ export function fetchTestRuns() {
   return http.get('/test-runs')
 }
 
+export function fetchTestRun(id) {
+  return http.get(`/test-runs/${id}`)
+}
+
 export function createTestRun(payload) {
   return http.post('/test-runs', payload)
 }

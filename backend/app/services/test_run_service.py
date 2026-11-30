@@ -1,9 +1,15 @@
 from datetime import datetime
 
 from fastapi import HTTPException, status
+from sqlalchemy import and_
 from sqlalchemy.orm import Session
 
+from app.core.test_case_execution import calculate_execution_result, test_run_execution_steps
+
+from app.models.iteration import Iteration
+from app.models.project import Project
 from app.models.test_case import TestCase
+from app.models.test_case_execution import TestCaseExecutionLog
 from app.models.project_member import ProjectMember
 from app.models.test_run import TestRun, TestRunCase
 from app.models.user import User
@@ -14,9 +20,13 @@ from app.services.iteration_service import (
     lock_iterations_for_mutation,
 )
 from app.services.project_team_service import default_test_run_owner_id
-from app.services.project_permission_service import visible_project_ids
+from app.services.project_permission_service import ensure_project_view_permission, visible_project_ids
 from app.services.task_service import linked_task_summaries
-from app.views.test_run_view import SelectTestCasesRequest, TestRunCaseUpdate, TestRunCreate, TestRunUpdate
+from app.services.test_case_execution_service import sync_latest_execution
+from app.views.test_run_view import (
+    SelectTestCasesRequest, TestRunCaseUpdate, TestRunCreate, TestRunDetailRead,
+    TestRunSelectedCaseRead, TestRunUpdate,
+)
 
 
 TEST_RUN_LOCK_RETRY_LIMIT = 3
@@ -29,6 +39,41 @@ def list_test_runs(db: Session, actor) -> list[TestRun]:
     for test_run in test_runs:
         test_run.linked_tasks = linked_task_summaries(db, "test_run", test_run.id)
     return test_runs
+
+
+def get_test_run_detail(db: Session, test_run_id: int, actor) -> TestRunDetailRead:
+    test_run = _get_active_test_run(db, test_run_id)
+    ensure_project_view_permission(db, test_run.project_id, actor)
+    rows = (
+        db.query(TestRunCase, TestCase)
+        .outerjoin(TestCase, and_(
+            TestCase.id == TestRunCase.test_case_id,
+            TestCase.project_id == test_run.project_id,
+            TestCase.deleted == 0,
+        ))
+        .filter(TestRunCase.test_run_id == test_run.id)
+        .order_by(TestRunCase.id.desc())
+        .all()
+    )
+    user_ids = {record.tester_id for record, _ in rows if record.tester_id is not None}
+    if test_run.test_owner_id is not None:
+        user_ids.add(test_run.test_owner_id)
+    names = {
+        user.id: user.full_name or user.username
+        for user in db.query(User).filter(User.id.in_(user_ids), User.deleted == 0).all()
+    } if user_ids else {}
+    cases = [TestRunSelectedCaseRead.model_validate(record).model_copy(update={
+        "title": case.title if case else None,
+        "case_type": case.case_type if case else None,
+        "tester_name": names.get(record.tester_id),
+        "test_case_available": case is not None,
+    }) for record, case in rows]
+    return TestRunDetailRead.model_validate(test_run).model_copy(update={
+        "project_name": db.query(Project.name).filter(Project.id == test_run.project_id, Project.deleted == 0).scalar(),
+        "iteration_name": db.query(Iteration.name).filter(Iteration.id == test_run.iteration_id, Iteration.deleted == 0).scalar() if test_run.iteration_id else None,
+        "test_owner_name": names.get(test_run.test_owner_id),
+        "cases": cases,
+    })
 
 
 def create_test_run(db: Session, payload: TestRunCreate, actor_id: int | None = None) -> TestRun:
@@ -144,17 +189,35 @@ def select_test_cases(db: Session, test_run_id: int, payload: SelectTestCasesReq
 
 def update_test_run_case(db: Session, run_case_id: int, payload: TestRunCaseUpdate) -> TestRunCase:
     run_case = _get_test_run_case(db, run_case_id)
-    _locked_mutable_test_run(db, run_case.test_run_id)
+    test_run = _locked_mutable_test_run(db, run_case.test_run_id)
+    run_case = db.query(TestRunCase).filter(TestRunCase.id == run_case_id).with_for_update().populate_existing().one()
     data = payload.model_dump(exclude_unset=True)
-    if data.get("result") and not data.get("execute_time"):
-        run_case.execute_time = datetime.now()
+    steps_result = data.pop("steps_result_json", None)
+    if steps_result is not None:
+        data["result"] = calculate_execution_result(steps_result)
+        data["remark"] = "\n".join(str(row.get("actual") or "") for row in steps_result if row.get("actual"))
+    is_execution = data.get("result") in {"passed", "failed", "blocked", "ignored"}
+    test_case = None
+    if is_execution:
+        test_case = db.query(TestCase).filter(TestCase.id == run_case.test_case_id, TestCase.deleted == 0).with_for_update().populate_existing().first()
+        if not test_case:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Test case not found")
+        if test_case.project_id != test_run.project_id:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Test case project does not match test run")
+        data["execute_time"] = data.get("execute_time") or datetime.now()
+    elif data.get("result") == "not_run":
+        data["execute_time"] = None
     for field, value in data.items():
         setattr(run_case, field, value)
-    if data.get("result"):
-        test_case = db.query(TestCase).filter(TestCase.id == run_case.test_case_id, TestCase.deleted == 0).first()
-        if test_case:
-            test_case.last_execute_time = run_case.execute_time
-            test_case.last_execute_result = run_case.result
+    if is_execution:
+        db.add(TestCaseExecutionLog(
+            test_case_id=test_case.id, test_run_id=test_run.id, test_run_case_id=run_case.id,
+            executor_id=run_case.tester_id, execute_time=run_case.execute_time, result=run_case.result,
+            steps_result_json=steps_result if steps_result is not None else test_run_execution_steps(
+                test_case.steps_content, test_case.steps_json, test_case.expected_result, run_case.result, run_case.remark,
+            ),
+        ))
+        sync_latest_execution(db, test_case)
     db.commit()
     db.refresh(run_case)
     return run_case

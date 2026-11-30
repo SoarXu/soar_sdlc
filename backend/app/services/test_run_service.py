@@ -87,8 +87,11 @@ def create_test_run(db: Session, payload: TestRunCreate, actor_id: int | None = 
         iteration_lifecycle_phase(db, data.get("iteration_id"))
         or project_lifecycle_phase(db, data.get("project_id"))
     )
-    if not data.get("test_owner_id"):
-        data["test_owner_id"] = default_test_run_owner_id(db, data.get("project_id"))
+    if data.get("test_owner_id") is not None:
+        _ensure_test_run_owner_member(db, data["project_id"], data["test_owner_id"])
+    else:
+        default_owner_id = default_test_run_owner_id(db, data["project_id"])
+        data["test_owner_id"] = default_owner_id if _is_active_project_member(db, data["project_id"], default_owner_id) else None
     test_run = TestRun(**data)
     db.add(test_run)
     db.commit()
@@ -112,6 +115,10 @@ def update_test_run(db: Session, test_run_id: int, payload: TestRunUpdate) -> Te
         target_iteration_id=target_iteration_id,
         target_project_id=data.get("project_id", test_run.project_id),
     )
+    target_project_id = data.get("project_id", test_run.project_id)
+    target_owner_id = data.get("test_owner_id", test_run.test_owner_id)
+    if target_project_id != test_run.project_id or target_owner_id != test_run.test_owner_id:
+        _ensure_test_run_owner_member(db, target_project_id, target_owner_id)
     for field, value in data.items():
         setattr(test_run, field, value)
     if "iteration_id" in data:
@@ -122,6 +129,22 @@ def update_test_run(db: Session, test_run_id: int, payload: TestRunUpdate) -> Te
     db.commit()
     db.refresh(test_run)
     return test_run
+
+
+def _is_active_project_member(db: Session, project_id: int, user_id: int | None) -> bool:
+    if user_id is None:
+        return False
+    return db.query(ProjectMember.id).join(User, User.id == ProjectMember.user_id).filter(
+        ProjectMember.project_id == project_id, ProjectMember.user_id == user_id,
+        User.deleted == 0, User.is_active.is_(True),
+    ).first() is not None
+
+
+def _ensure_test_run_owner_member(db: Session, project_id: int, owner_id: int | None) -> None:
+    if owner_id is not None and not _is_active_project_member(db, project_id, owner_id):
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail={
+            "code": "TEST_RUN_OWNER_NOT_PROJECT_MEMBER", "message": "测试负责人必须是当前项目的有效成员",
+        })
 
 
 def delete_test_run(db: Session, test_run_id: int) -> None:

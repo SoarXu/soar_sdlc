@@ -152,7 +152,7 @@
         <div class="form-grid">
           <el-form-item label="项目" required><el-select v-model="runForm.project_id" filterable placeholder="请选择项目"><el-option v-for="project in projects" :key="project.id" :label="project.name" :value="project.id" /></el-select></el-form-item>
           <el-form-item label="迭代"><el-select v-model="runForm.iteration_id" :disabled="!runForm.project_id" clearable filterable placeholder="请选择迭代"><el-option v-for="iteration in runIterations" :key="iteration.id" :label="iteration.name" :value="iteration.id" /></el-select></el-form-item>
-          <el-form-item label="测试负责人"><el-select v-model="runForm.test_owner_id" clearable filterable placeholder="请选择负责人"><el-option v-for="user in users" :key="user.id" :label="user.full_name" :value="user.id" /></el-select></el-form-item>
+          <el-form-item label="测试负责人"><el-select v-model="runForm.test_owner_id" :disabled="!runForm.project_id" clearable filterable placeholder="请选择项目成员" no-data-text="当前项目暂无可选成员"><el-option v-for="user in runOwnerOptions" :key="user.id" :label="user.full_name || user.username" :value="user.id" /><el-option v-if="unchangedRunOwner && !runOwnerOptions.some(user => user.id === runForm.test_owner_id)" :value="runForm.test_owner_id" :label="`${userLabel(users, runForm.test_owner_id)}（历史负责人）`" disabled /></el-select></el-form-item>
           <el-form-item label="状态"><el-select v-model="runForm.status"><el-option label="规划中" value="planning" /><el-option label="执行中" value="running" /><el-option label="完成" value="finished" /></el-select></el-form-item>
         </div>
         <el-form-item label="备注"><el-input v-model="runForm.remark" type="textarea" :rows="3" /></el-form-item>
@@ -314,6 +314,17 @@ watch(() => runForm.project_id, () => {
     runForm.iteration_id = null
   }
 })
+const originalRunOwner = ref(null)
+const unchangedRunOwner = computed(() => {
+  const original = originalRunOwner.value
+  return original?.test_owner_id != null && original.project_id === runForm.project_id && original.test_owner_id === runForm.test_owner_id
+})
+const runOwnerOptions = computed(() => {
+  return projectMemberUsers(users.value, membersForProject(runForm.project_id), runForm.project_id)
+})
+watch([runOwnerOptions, () => runForm.test_owner_id, unchangedRunOwner], ([options, ownerId]) => {
+  if (ownerId && !unchangedRunOwner.value && !options.some(user => user.id === ownerId)) runForm.test_owner_id = null
+})
 const selectForm = reactive({ test_case_ids: [], tester_id: null })
 const runCaseSelectionLoading = ref(false), savingRunCases = ref(false)
 const runCaseOptions = ref([]), runCaseTable = ref(null), runCaseKeyword = ref('')
@@ -392,8 +403,8 @@ async function openCaseBug(row) {
   })
   caseBugVisible.value = true
 }
-function openRunCreate() { editingRunId.value = null; Object.assign(runForm, { project_id: null, iteration_id: null, name: '', test_owner_id: null, status: 'planning', remark: '' }); runDialogVisible.value = true }
-function openRunEdit(row) { editingRunId.value = row.id; Object.assign(runForm, { ...row, remark: row.remark || '' }); runDialogVisible.value = true }
+function openRunCreate() { editingRunId.value = null; originalRunOwner.value = null; Object.assign(runForm, { project_id: null, iteration_id: null, name: '', test_owner_id: null, status: 'planning', remark: '' }); runDialogVisible.value = true }
+function openRunEdit(row) { editingRunId.value = row.id; originalRunOwner.value = { project_id: row.project_id, test_owner_id: row.test_owner_id }; Object.assign(runForm, { ...row, remark: row.remark || '' }); runDialogVisible.value = true }
 async function openSelectCases(row) {
   if (!canManageRunRow(row) || savingRunCases.value) return
   const request = ++runCaseSelectionRequest
@@ -471,7 +482,22 @@ async function submitCaseExecution() {
   }
 }
 async function submitCaseBug() { if (!caseBugForm.title.trim()) return ElMessage.warning('请填写 Bug 标题'); saving.value = true; try { await createBugFromTestCase(bugSourceCase.value.id, { ...caseBugForm }); caseBugVisible.value = false; await loadData(); ElMessage.success('Bug 已提交') } catch (error) { showActionError(error, 'Bug 提交失败') } finally { saving.value = false } }
-async function submitRun() { if (!runForm.project_id || !runForm.name.trim()) return ElMessage.warning('请选择项目并填写测试单名称'); saving.value = true; try { const payload = { ...runForm, iteration_id: runForm.iteration_id || null, test_owner_id: runForm.test_owner_id || null }; if (editingRunId.value) await updateTestRun(editingRunId.value, payload); else await createTestRun(payload); runDialogVisible.value = false; await loadData() } catch (error) { showActionError(error, editingRunId.value ? '测试单保存失败' : '测试单创建失败') } finally { saving.value = false } }
+async function submitRun() {
+  if (!runForm.project_id || !runForm.name.trim()) return ElMessage.warning('请选择项目并填写测试单名称')
+  if (runForm.test_owner_id && !unchangedRunOwner.value && !runOwnerOptions.value.some(user => user.id === runForm.test_owner_id)) return ElMessage.warning('请选择当前项目的成员作为测试负责人')
+  saving.value = true
+  try {
+    const payload = { ...runForm, iteration_id: runForm.iteration_id || null, test_owner_id: runForm.test_owner_id || null }
+    if (editingRunId.value) await updateTestRun(editingRunId.value, payload)
+    else await createTestRun(payload)
+    runDialogVisible.value = false
+    await loadData()
+  } catch (error) {
+    showActionError(error, editingRunId.value ? '测试单保存失败' : '测试单创建失败')
+  } finally {
+    saving.value = false
+  }
+}
 async function submitSelectCases() {
   const run = testRuns.value.find(item => item.id === selectedRunId.value)
   if (!run || !canManageRunRow(run) || runCaseSelectionLoading.value || savingRunCases.value) return

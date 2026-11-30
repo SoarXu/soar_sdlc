@@ -1,5 +1,5 @@
 <template>
-  <section class="requirement-detail-page">
+  <section class="bug-detail-page">
     <div class="detail-titlebar">
       <el-button @click="goBack">返回</el-button>
       <el-tag effect="plain">#{{ bug.id }}</el-tag>
@@ -180,20 +180,20 @@
 
     <CommitRecordsPanel object-type="bug" :object-id="bugId" />
 
-<el-card id="history" shadow="never" class="detail-panel requirement-history-card">
+    <el-card id="history" shadow="never" class="detail-panel">
       <template #header>历史记录</template>
-      <div class="project-history requirement-history">
+      <div class="project-history">
         <el-empty v-if="!history.length" description="暂无历史记录" />
         <div v-else class="project-history-list">
           <div v-for="(item, index) in history" :key="item.id" class="project-history-entry">
             <div class="project-history-line">
-              <span class="project-history-index">{{ index + 1 }}</span>
+              <span class="project-history-index">{{ history.length - index }}</span>
               <span>{{ formatDateTime(item.effective_time || item.create_time) }}，由 {{ item.actor_name || '系统' }} {{ actionLabel(item.action) }}。</span>
             </div>
             <div class="project-history-detail">
               <div class="status-history-meta">
                 {{ item.from_state_name || '-' }} → {{ item.to_state_name || '-' }}
-                <template v-if="item.reason"> · {{ item.reason }}</template>
+                <template v-if="item.reason"> · 原因：{{ item.reason }}</template>
               </div>
               <p v-if="item.remark">{{ item.remark }}</p>
             </div>
@@ -274,6 +274,7 @@ const priorityLevelOptions = [
   { label: '5级', value: '5' }
 ]
 const actionOptions = [
+  { label: '退回打开', value: 'return_reopen' },
   { label: '确认', value: 'confirm' },
   { label: '开始修复', value: 'start_fixing' },
   { label: '解决', value: 'resolve' },
@@ -437,7 +438,7 @@ async function loadData() {
       fetchUsers()
     ])
     bug.value = bugRes.data
-    history.value = historyRes.data
+    history.value = [...historyRes.data].reverse()
     validationContext.value = validationRes.data
     validationCases.value = validationRes.data.items || []
     validationSummary.value = validationRes.data.summary || {}

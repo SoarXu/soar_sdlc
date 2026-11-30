@@ -1733,9 +1733,9 @@ async function submitCaseExecution() {
   try {
     const currentId = selectedCase.value.id
     await executeTestCase(currentId, { execute_time: caseExecutionForm.execute_time, steps_result_json: caseExecutionForm.steps_result_json })
+    caseExecutionVisible.value = false
     await refreshAfterMutation()
     ElMessage.success('用例执行结果已保存')
-    await openNextCaseAfterExecution(currentId, projectTestCases.value)
   } catch (error) {
     showActionError(error, '用例执行结果保存失败')
   } finally {
@@ -1819,14 +1819,6 @@ watch(() => route.query, async (query) => {
   restoreProjectListRouteState(query)
   await refreshActiveProjectList()
 }, { deep: true })
-
-async function openNextCaseAfterExecution(currentId, rows) {
-  const index = rows.findIndex((item) => item.id === currentId)
-  const next = index >= 0 ? rows[index + 1] : null
-  if (next) await openCaseExecution(next)
-  else caseExecutionVisible.value = false
-}
-
 
 </script>
 

@@ -456,7 +456,20 @@ async function loadProjectMembers() {
   projectMembersById.value = Object.fromEntries(entries)
 }
 async function submitCase() { if (!caseForm.title.trim()) return ElMessage.warning('请填写用例标题'); saving.value = true; try { const payload = { ...testCaseAuthoringPayload(caseForm), project_id: caseForm.project_id || null, requirement_id: caseForm.requirement_id || null, default_tester_id: caseForm.default_tester_id || null }; if (editingCaseId.value) await updateTestCase(editingCaseId.value, payload); else await createTestCase(payload); caseDialogVisible.value = false; await loadData() } catch (error) { showActionError(error, editingCaseId.value ? '用例保存失败' : '用例创建失败') } finally { saving.value = false } }
-async function submitCaseExecution() { saving.value = true; try { const currentId = selectedCase.value.id; await executeTestCase(currentId, { execute_time: caseExecutionForm.execute_time, steps_result_json: caseExecutionForm.steps_result_json }); await loadData(); ElMessage.success('用例执行结果已保存'); await openNextCaseAfterExecution(currentId, pagedTestCases.value) } catch (error) { showActionError(error, '用例执行结果保存失败') } finally { saving.value = false } }
+async function submitCaseExecution() {
+  saving.value = true
+  try {
+    const currentId = selectedCase.value.id
+    await executeTestCase(currentId, { execute_time: caseExecutionForm.execute_time, steps_result_json: caseExecutionForm.steps_result_json })
+    caseExecutionVisible.value = false
+    await loadData()
+    ElMessage.success('用例执行结果已保存')
+  } catch (error) {
+    showActionError(error, '用例执行结果保存失败')
+  } finally {
+    saving.value = false
+  }
+}
 async function submitCaseBug() { if (!caseBugForm.title.trim()) return ElMessage.warning('请填写 Bug 标题'); saving.value = true; try { await createBugFromTestCase(bugSourceCase.value.id, { ...caseBugForm }); caseBugVisible.value = false; await loadData(); ElMessage.success('Bug 已提交') } catch (error) { showActionError(error, 'Bug 提交失败') } finally { saving.value = false } }
 async function submitRun() { if (!runForm.project_id || !runForm.name.trim()) return ElMessage.warning('请选择项目并填写测试单名称'); saving.value = true; try { const payload = { ...runForm, iteration_id: runForm.iteration_id || null, test_owner_id: runForm.test_owner_id || null }; if (editingRunId.value) await updateTestRun(editingRunId.value, payload); else await createTestRun(payload); runDialogVisible.value = false; await loadData() } catch (error) { showActionError(error, editingRunId.value ? '测试单保存失败' : '测试单创建失败') } finally { saving.value = false } }
 async function submitSelectCases() {
@@ -496,14 +509,6 @@ watch([casePage, casePageSize, activeTab, () => caseFilters.keyword, () => caseF
 watch([() => caseFilters.keyword, () => caseFilters.projectId], () => { casePage.value = 1 })
 watch([() => runFilters.keyword, () => runFilters.projectId], () => { runPage.value = 1 })
 onMounted(loadData)
-
-async function openNextCaseAfterExecution(currentId, rows) {
-  const index = rows.findIndex((item) => item.id === currentId)
-  const next = index >= 0 ? rows[index + 1] : null
-  if (next) await openCaseExecution(next)
-  else caseExecutionVisible.value = false
-}
-
 
 </script>
 

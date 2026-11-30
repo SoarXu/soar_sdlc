@@ -490,6 +490,10 @@ function runItemAction(item, action) {
 function handleWorkflowCommand(item, { commandType }) {
   const command = resolveWorkbenchWorkflowCommand(item, commandType)
   if (!command) return
+  if (command.kind === 'view_history') {
+    router.push({ ...detailLink(item), hash: '#history' })
+    return
+  }
   activeEditorType.value = command.objectType
   activeEditorId.value = command.objectId
   editorVisible.value = true

@@ -1,5 +1,5 @@
 <template>
-  <section class="requirement-detail-page">
+  <section class="work-item-detail-page">
     <div class="detail-titlebar">
       <el-button @click="goBackToProjectRequirements">返回</el-button>
       <el-tag effect="plain">#{{ requirement.id }}</el-tag>
@@ -179,9 +179,9 @@
 
     <CommitRecordsPanel object-type="requirement" :object-id="requirementId" />
 
-<el-card id="history" shadow="never" class="detail-panel requirement-history-card">
+    <el-card id="history" shadow="never" class="detail-panel">
       <template #header>历史记录</template>
-      <div class="project-history requirement-history">
+      <div class="project-history">
         <el-empty v-if="!requirementHistory.length" description="暂无历史记录" />
         <div v-else class="project-history-list">
           <div v-for="(item, index) in requirementHistory" :key="item.key" class="project-history-entry">
@@ -241,6 +241,7 @@ import { formatAuditValue } from '../utils/auditHistoryLabels'
 import { taskBranchLabel } from '../utils/taskBranchRules'
 import { DEFAULT_BUG_TYPE_KEY } from '../utils/bugTypeOptions'
 import { useBugTypes } from '../utils/useBugTypes'
+import { useHistoryAnchor } from '../utils/useHistoryAnchor'
 import { requirementIterationLabel, requirementIterationOptions } from '../utils/requirementIterations'
 import { safeExecutionActualHtml, updateExecutionActual, safeExecutionCellHtml, testCaseAuthoringPayload, testCaseExecutionRows } from '../utils/testCaseRichText'
 
@@ -248,6 +249,7 @@ const route = useRoute()
 const router = useRouter()
 const requirementId = computed(() => Number(route.params.id))
 const loading = ref(false)
+const { scrollToHistory } = useHistoryAnchor(route, loading)
 const saving = ref(false)
 const editing = ref(false)
 const requirement = ref({})
@@ -516,7 +518,7 @@ function startEdit() {
 
 function handleWorkflowCommand({ commandType }) {
   if (commandType === 'edit') startEdit()
-  if (commandType === 'view_history') document.getElementById('history')?.scrollIntoView({ behavior: 'smooth' })
+  if (commandType === 'view_history') void scrollToHistory()
 }
 
 function cancelEdit() {

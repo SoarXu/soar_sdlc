@@ -101,6 +101,7 @@
                       :transitions="iterationWorkflowTransitionsFor('requirement', row.id)"
                       :auto-load="false"
                       :users="users"
+                      @command="handleWorkItemWorkflowCommand('requirement', row, $event)"
                       @executed="loadData"
                     />
                     <el-button v-if="canEditWorkItem(row)" link type="success" @click="openGenerateTask(row)">生成任务</el-button>
@@ -138,7 +139,7 @@
               <template #default="{ row }">
                 <div class="table-actions">
                   <el-button v-if="canEditWorkItem(row)" link type="primary" @click="openTaskEdit(row)">编辑</el-button>
-                  <WorkflowActionButtons object-type="task" :object-id="row.id" mode="list" :transitions="iterationWorkflowTransitionsFor('task', row.id)" :auto-load="false" :users="users" @executed="loadData" /><el-popconfirm v-if="canDeleteWorkItemFor(row.project_id)" title="确认删除该任务？" @confirm="deleteTaskRow(row.id)"><template #reference><el-button link type="danger">删除</el-button></template></el-popconfirm>
+                  <WorkflowActionButtons object-type="task" :object-id="row.id" mode="list" :transitions="iterationWorkflowTransitionsFor('task', row.id)" :auto-load="false" :users="users" @command="handleWorkItemWorkflowCommand('task', row, $event)" @executed="loadData" /><el-popconfirm v-if="canDeleteWorkItemFor(row.project_id)" title="确认删除该任务？" @confirm="deleteTaskRow(row.id)"><template #reference><el-button link type="danger">删除</el-button></template></el-popconfirm>
                   <el-button v-if="canManageIteration && row.iteration_id === iterationId" link type="danger" @click="removeTask(row.id)">移除</el-button>
                 </div>
               </template>
@@ -587,6 +588,13 @@ function backToSourceProject() {
 function apiErrorMessage(error) { return actionErrorMessage(error) }
 function showActionError(error, fallback) { ElMessageBox.alert(apiErrorMessage(error, fallback), '提示', { type: 'warning' }) }
 function goProjectTab(projectId, tab) { router.push({ name: 'project-detail', params: { id: projectId }, query: { tab } }) }
+function handleWorkItemWorkflowCommand(objectType, row, { commandType }) {
+  if (commandType === 'edit') {
+    if (objectType === 'requirement') openRequirementEdit(row)
+    if (objectType === 'task') openTaskEdit(row)
+  }
+  if (commandType === 'view_history') router.push({ name: `${objectType}-detail`, params: { id: row.id }, query: { ...route.query, from: 'iteration', iterationId: iterationId.value, tab: `${objectType}s` }, hash: '#history' })
+}
 function iterationWorkflowTransitionKey(objectType, id) { return `${objectType}:${id}` }
 function iterationWorkflowTransitionsFor(objectType, id) { return iterationWorkflowTransitions.value[iterationWorkflowTransitionKey(objectType, id)] || [] }
 

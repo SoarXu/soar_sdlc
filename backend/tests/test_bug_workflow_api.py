@@ -134,6 +134,48 @@ def test_legacy_bug_status_endpoints_are_removed(client: TestClient):
         assert response.status_code == 404
 
 
+@pytest.mark.parametrize("action_key", ["return_reopen", "verification_failed"])
+def test_bug_reopen_actions_increment_persisted_count(client: TestClient, action_key: str):
+    created = client.post("/api/v1/bugs", json={"project_id": _create_project(client), "title": "Reopen counter"})
+    assert created.status_code == 200, created.text
+    bug = created.json()
+    for expected_count in (1, 2):
+        with SessionLocal() as db:
+            row = db.query(Bug).filter(Bug.id == bug["id"]).one()
+            transition = db.query(WorkflowTransition).filter(
+                WorkflowTransition.definition_id == row.workflow_definition_id,
+                WorkflowTransition.action_key == action_key,
+                WorkflowTransition.enabled.is_(True),
+            ).one()
+            row.current_state_id = transition.from_state_id
+            row.owner_id = row.creator_id
+            transition_id = transition.id
+            db.commit()
+
+        result = client.post(
+            f"/api/v1/workflow-runtime/bug/{bug['id']}/transition",
+            json={"action_key": action_key, "payload": {"reason": "Still reproducible"}},
+        )
+        assert result.status_code == 200, result.text
+        detail = client.get(f"/api/v1/bugs/{bug['id']}")
+        assert detail.status_code == 200
+        assert detail.json()["reopen_count"] == expected_count
+        with SessionLocal() as db:
+            assert db.query(Bug.reopen_count).filter(Bug.id == bug["id"]).scalar() == expected_count
+            assert not any(
+                item["id"] == bug["id"] and item["exception_key"] == "missing_reactivation_audit"
+                for item in list_exception_refs(db, {bug["project_id"]})
+            )
+
+        # Replaying an action from its destination state must not count again.
+        replay = client.post(
+            f"/api/v1/workflow-runtime/bug/{bug['id']}/transition",
+            json={"transition_id": transition_id, "payload": {"reason": "Replay"}},
+        )
+        assert replay.status_code == 400, replay.text
+        assert client.get(f"/api/v1/bugs/{bug['id']}").json()["reopen_count"] == expected_count
+
+
 def test_bug_create_and_update_reject_closed_iteration(client: TestClient):
     project_id = _create_project(client)
     iteration = client.post(

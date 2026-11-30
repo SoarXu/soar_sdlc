@@ -567,11 +567,11 @@ def _bug_activation_audit_is_inconsistent_from_context(context: _ScanContext, bu
         operation for operation in operations
         if operation.operation_kind == "state" and operation.action == "activate"
     ]
-    verification_failure_logs = [
+    return_logs = [
         operation for operation in operations
-        if operation.operation_kind == "state" and operation.action == "verification_failed"
+        if operation.operation_kind == "state" and operation.action in {"verification_failed", "return_reopen"}
     ]
-    if (bug.reopen_count or 0) != len(activation_logs) + len(verification_failure_logs):
+    if (bug.reopen_count or 0) != len(activation_logs) + len(return_logs):
         return True
     if not activation_logs:
         return False
@@ -581,11 +581,11 @@ def _bug_activation_audit_is_inconsistent_from_context(context: _ScanContext, bu
         if not (operation.reason or selected.get("reopen_reason")):
             return True
         operation_recorded_key = (operation.create_time or datetime.min, operation.id)
-        failures_before_activation = sum(
-            (failure.create_time or datetime.min, failure.id) <= operation_recorded_key
-            for failure in verification_failure_logs
+        returns_before_activation = sum(
+            (returned.create_time or datetime.min, returned.id) <= operation_recorded_key
+            for returned in return_logs
         )
-        if _positive_int(selected.get("reopen_count_after")) != activation_index + failures_before_activation:
+        if _positive_int(selected.get("reopen_count_after")) != activation_index + returns_before_activation:
             return True
         linked = [row for row in histories if row.operation_log_id == operation.id]
         if not any(row.leave_reason == "reactivated" and row.left_at is not None for row in linked):

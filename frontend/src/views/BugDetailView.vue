@@ -225,6 +225,7 @@ import RichTextPasteEditor from '../components/RichTextPasteEditor.vue'
 import WatchToggleButton from '../components/WatchToggleButton.vue'
 import WorkItemCommentPanel from '../components/WorkItemCommentPanel.vue'
 import WorkflowActionButtons from '../components/WorkflowActionButtons.vue'
+import { useHistoryAnchor } from '../utils/useHistoryAnchor'
 import { labelById, userLabel } from '../utils/referenceLabels'
 import { taskBranchLabel } from '../utils/taskBranchRules'
 import { bugIterationOptions, includeSelectedIterationOption } from '../utils/bugIterations'
@@ -236,6 +237,7 @@ const route = useRoute()
 const router = useRouter()
 const bugId = computed(() => Number(route.params.id))
 const loading = ref(false)
+const { scrollToHistory } = useHistoryAnchor(route, loading)
 const saving = ref(false)
 const editing = ref(false)
 const bug = ref({})
@@ -394,7 +396,7 @@ function startEdit() {
 
 function handleWorkflowCommand({ commandType }) {
   if (commandType === 'edit') startEdit()
-  if (commandType === 'view_history') document.getElementById('history')?.scrollIntoView({ behavior: 'smooth' })
+  if (commandType === 'view_history') void scrollToHistory()
 }
 function cancelEdit() {
   editing.value = false

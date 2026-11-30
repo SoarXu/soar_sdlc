@@ -1,5 +1,5 @@
 <template>
-  <section class="requirement-detail-page">
+  <section class="work-item-detail-page">
     <div class="detail-titlebar">
       <el-button @click="goBackToProjectTasks">返回</el-button>
       <el-tag effect="plain">#{{ task.id }}</el-tag>
@@ -129,9 +129,9 @@
 
     <CommitRecordsPanel object-type="task" :object-id="taskId" />
 
-<el-card id="history" shadow="never" class="detail-panel requirement-history-card">
+    <el-card id="history" shadow="never" class="detail-panel">
       <template #header>历史记录</template>
-      <div class="project-history requirement-history">
+      <div class="project-history">
         <el-empty v-if="!taskHistory.length" description="暂无历史记录" />
         <div v-else class="project-history-list">
           <div v-for="(item, index) in taskHistory" :key="item.key" class="project-history-entry">
@@ -181,6 +181,7 @@ import CommitRecordsPanel from '../components/CommitRecordsPanel.vue'
 import WatchToggleButton from '../components/WatchToggleButton.vue'
 import WorkItemCommentPanel from '../components/WorkItemCommentPanel.vue'
 import WorkflowActionButtons from '../components/WorkflowActionButtons.vue'
+import { useHistoryAnchor } from '../utils/useHistoryAnchor'
 import { labelById, userLabel } from '../utils/referenceLabels'
 import { formatAuditValue } from '../utils/auditHistoryLabels'
 import { deriveTaskBranch, TASK_BRANCH_OPTIONS, taskBranchLabel } from '../utils/taskBranchRules'
@@ -191,6 +192,7 @@ const route = useRoute()
 const router = useRouter()
 const taskId = computed(() => Number(route.params.id))
 const loading = ref(false)
+const { scrollToHistory } = useHistoryAnchor(route, loading)
 const saving = ref(false)
 const editing = ref(false)
 const task = ref({})
@@ -350,7 +352,7 @@ function startEdit() {
 
 function handleWorkflowCommand({ commandType }) {
   if (commandType === 'edit') startEdit()
-  if (commandType === 'view_history') document.getElementById('history')?.scrollIntoView({ behavior: 'smooth' })
+  if (commandType === 'view_history') void scrollToHistory()
 }
 
 function cancelEdit() {

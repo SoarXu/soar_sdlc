@@ -1713,6 +1713,7 @@ def _apply_domain_payload(
         item.verify_result = payload.get("verify_result") or "failed"
         item.verify_time = _parse_effective_time(payload) or datetime.now()
         item.verified_by = actor.id if actor else None
+    if object_type == "bug" and transition.action_key in {"verification_failed", "return_reopen"}:
         item.reopen_count = (item.reopen_count or 0) + 1
     if object_type == "bug" and transition.action_key == "activate":
         _apply_bug_activation(db, item, request, actor, selected_values)

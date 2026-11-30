@@ -1414,6 +1414,7 @@ function openRequirementCreate() { editingRequirementId.value = null; resetRequi
 function openRequirementEdit(row) { editingRequirementId.value = row.id; Object.assign(requirementForm, { ...row, priority: normalizeRequirementPriority(row.priority), requirement_type: row.requirement_type || '', description: row.description || '', acceptance_criteria: row.acceptance_criteria || '' }); requirementDialogVisible.value = true }
 function handleRequirementWorkflowCommand(row, { commandType }) {
   if (commandType === 'edit') openRequirementEdit(row)
+  if (commandType === 'view_history') router.push({ name: 'requirement-detail', params: { id: row.id }, query: { ...route.query, from: 'project', tab: 'requirements' }, hash: '#history' })
 }
 function openGenerate(row) { editingTaskId.value = null; resetTaskForm(); Object.assign(taskForm, { requirement_id: row.id, title: row.title, task_type: 'requirement_implementation', owner_id: null }); taskDialogVisible.value = true }
 
@@ -1444,6 +1445,7 @@ function openTaskEdit(row) {
 }
 function handleTaskWorkflowCommand(row, { commandType }) {
   if (commandType === 'edit') openTaskEdit(row)
+  if (commandType === 'view_history') router.push({ name: 'task-detail', params: { id: row.id }, query: { ...route.query, from: 'project', tab: 'tasks' }, hash: '#history' })
 }
 
 function taskOwnerForRequirement() { return null }
@@ -1541,6 +1543,7 @@ function openBugCreate() { editingBugId.value = null; resetBugForm(); bugDialogV
 function openBugEdit(row) { editingBugId.value = row.id; Object.assign(bugForm, { ...row, reproduce_steps: row.reproduce_steps || '', expected_result: bugFieldHtml(row.expected_result), actual_result: bugFieldHtml(row.actual_result) }); bugDialogVisible.value = true }
 function handleBugWorkflowCommand(row, { commandType }) {
   if (commandType === 'edit') openBugEdit(row)
+  if (commandType === 'view_history') router.push({ name: 'bug-detail', params: { id: row.id }, query: { ...route.query, from: 'project', tab: 'bugs' }, hash: '#history' })
 }
 
 

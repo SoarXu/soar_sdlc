@@ -18,7 +18,7 @@
         <div class="form-grid">
           <el-form-item label="所属项目"><el-select v-model="caseForm.project_id" clearable filterable><el-option v-for="project in projects" :key="project.id" :label="project.name" :value="project.id" /></el-select></el-form-item>
           <el-form-item label="关联需求"><el-select v-model="caseForm.requirement_id" clearable filterable><el-option v-for="requirement in requirements" :key="requirement.id" :label="requirement.title" :value="requirement.id" /></el-select></el-form-item>
-          <el-form-item label="测试人"><el-select v-model="caseForm.default_tester_id" clearable filterable><el-option v-for="user in users" :key="user.id" :label="user.full_name" :value="user.id" /></el-select></el-form-item>
+          <el-form-item label="测试人"><el-select v-model="caseForm.default_tester_id" :disabled="!caseForm.project_id || loading" clearable filterable :placeholder="caseForm.project_id ? '' : '请选择项目'" no-data-text="当前项目暂无可选成员"><el-option v-for="user in caseTesterOptions" :key="user.id" :label="user.full_name || user.username" :value="user.id" /><el-option v-if="unchangedCaseTester && !caseTesterOptions.some(user => user.id === caseForm.default_tester_id)" :value="caseForm.default_tester_id" :label="`${userLabel(users, caseForm.default_tester_id)}（历史测试人）`" disabled /></el-select></el-form-item>
           <el-form-item label="用例类型"><el-select v-model="caseForm.case_type"><el-option v-for="option in caseTypeOptions" :key="option.value" :label="option.label" :value="option.value" /></el-select></el-form-item>
           <el-form-item label="适用范围"><el-select v-model="caseForm.test_scopes" multiple><el-option v-for="option in testScopeOptions" :key="option.value" :label="option.label" :value="option.value" /></el-select></el-form-item>
         </div>
@@ -109,11 +109,11 @@
 </template>
 
 <script setup>
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 
-import { fetchProjects } from '../api/projects'
+import { fetchProjectMembersBatch, fetchProjects } from '../api/projects'
 import { fetchRequirements } from '../api/requirements'
 import { fetchTestCase, fetchTestCaseExecutions, updateTestCase } from '../api/testCases'
 import { fetchUsers } from '../api/users'
@@ -122,6 +122,7 @@ import RichTextPasteEditor from '../components/RichTextPasteEditor.vue'
 import TestRunHistorySource from '../components/TestRunHistorySource.vue'
 import { labelById, userLabel } from '../utils/referenceLabels'
 import { testRunFromCaseRoute } from '../utils/testRunDetail'
+import { projectMemberUsers } from '../utils/testRunSelection'
 import { safeExecutionActualHtml, displayedTestCaseSteps, safeExecutionCellHtml, safeTestCaseHtml, testCaseAuthoringPayload } from '../utils/testCaseRichText'
 
 const route = useRoute()
@@ -135,9 +136,22 @@ const executions = ref([])
 const projects = ref([])
 const requirements = ref([])
 const users = ref([])
+const projectMembersById = ref({})
 const displayedStepsContent = computed(() => displayedTestCaseSteps(testCase.value))
 const linkedRequirement = computed(() => requirements.value.find((item) => item.id === testCase.value.requirement_id))
 const caseForm = reactive({ project_id: null, requirement_id: null, title: '', case_type: 'functional', test_scope: 'functional_test', test_scopes: ['functional_test'], default_tester_id: null, precondition: '', steps_content: '', expected_result: '' })
+const originalCaseTester = ref(null)
+const unchangedCaseTester = computed(() => {
+  const original = originalCaseTester.value
+  return original?.default_tester_id != null && original.project_id === caseForm.project_id && original.default_tester_id === caseForm.default_tester_id
+})
+const caseTesterOptions = computed(() => {
+  if (!caseForm.project_id) return []
+  return projectMemberUsers(users.value, projectMembersById.value[caseForm.project_id] || [], caseForm.project_id)
+})
+watch([caseTesterOptions, () => caseForm.default_tester_id, unchangedCaseTester], ([options, testerId]) => {
+  if (testerId && !unchangedCaseTester.value && !options.some(user => user.id === testerId)) caseForm.default_tester_id = null
+})
 
 const caseTypeOptions = [
   { label: '接口测试', value: 'api' },
@@ -190,6 +204,7 @@ function goBack() {
 }
 
 function fillCaseForm() {
+  originalCaseTester.value = { project_id: testCase.value.project_id || null, default_tester_id: testCase.value.default_tester_id || null }
   Object.assign(caseForm, {
     project_id: testCase.value.project_id || null,
     requirement_id: testCase.value.requirement_id || null,
@@ -240,11 +255,18 @@ async function loadData() {
       fetchUsers()
     ])
     testCase.value = caseRes.data
-    fillCaseForm()
     executions.value = executionRes.data
     projects.value = projectRes.data
     requirements.value = requirementRes.data
     users.value = userRes.data
+    try {
+      const { data } = await fetchProjectMembersBatch(projects.value.map(project => project.id))
+      projectMembersById.value = Object.fromEntries(data.items.map(item => [item.project_id, item.members]))
+    } catch {
+      projectMembersById.value = {}
+      ElMessage.error('项目成员加载失败，请刷新后重试')
+    }
+    fillCaseForm()
   } catch {
     ElMessage.error('测试用例详情加载失败')
   } finally {

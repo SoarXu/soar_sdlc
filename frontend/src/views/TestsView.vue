@@ -71,7 +71,7 @@
             <el-table-column label="负责人" width="140"><template #default="{ row }">{{ userLabel(users, row.test_owner_id) }}</template></el-table-column>
             <el-table-column prop="status" label="状态" width="110" />
             <el-table-column label="操作" width="350" fixed="right">
-              <template #default="{ row }"><WatchToggleButton object-type="test_run" :object-id="row.id" /><el-button v-if="canManageRunRow(row)" link type="primary" @click="openRunEdit(row)">编辑</el-button><el-button v-if="canManageRunRow(row)" link type="success" @click="openSelectCases(row)">选用例</el-button><el-button v-if="canManageRunRow(row)" link type="warning" @click="openExecution(row)">执行</el-button><el-popconfirm v-if="canManageRunRow(row)" title="确认删除该测试单？" @confirm="removeRun(row.id)"><template #reference><el-button link type="danger">删除</el-button></template></el-popconfirm></template>
+              <template #default="{ row }"><el-button v-if="canManageRunRow(row)" link type="primary" @click="openRunEdit(row)">编辑</el-button><el-button v-if="canManageRunRow(row)" link type="success" @click="openSelectCases(row)">选用例</el-button><el-button v-if="canManageRunRow(row)" link type="warning" @click="openExecution(row)">执行</el-button><el-popconfirm v-if="canManageRunRow(row)" title="确认删除该测试单？" @confirm="removeRun(row.id)"><template #reference><el-button link type="danger">删除</el-button></template></el-popconfirm></template>
             </el-table-column>
           </el-table>
           <div class="table-pagination">
@@ -93,7 +93,7 @@
         <div class="form-grid">
           <el-form-item label="项目"><el-select v-model="caseForm.project_id" clearable filterable placeholder="请选择项目"><el-option v-for="project in projects" :key="project.id" :label="project.name" :value="project.id" /></el-select></el-form-item>
           <el-form-item label="需求"><el-select v-model="caseForm.requirement_id" clearable filterable placeholder="请选择需求"><el-option v-for="requirement in requirements" :key="requirement.id" :label="requirement.title" :value="requirement.id" /></el-select></el-form-item>
-          <el-form-item label="测试人"><el-select v-model="caseForm.default_tester_id" clearable filterable placeholder="请选择测试人"><el-option v-for="user in users" :key="user.id" :label="user.full_name" :value="user.id" /></el-select></el-form-item>
+          <el-form-item label="测试人"><el-select v-model="caseForm.default_tester_id" :disabled="!caseForm.project_id || loading" clearable filterable :placeholder="caseForm.project_id ? '' : '请选择项目'" no-data-text="当前项目暂无可选成员"><el-option v-for="user in caseTesterOptions" :key="user.id" :label="user.full_name || user.username" :value="user.id" /><el-option v-if="unchangedCaseTester && !caseTesterOptions.some(user => user.id === caseForm.default_tester_id)" :value="caseForm.default_tester_id" :label="`${userLabel(users, caseForm.default_tester_id)}（历史测试人）`" disabled /></el-select></el-form-item>
           <el-form-item label="用例类型"><el-select v-model="caseForm.case_type"><el-option v-for="option in caseTypeOptions" :key="option.value" :label="option.label" :value="option.value" /></el-select></el-form-item>
         </div>
         <div class="form-grid"><el-form-item label="适用范围"><el-select v-model="caseForm.test_scopes" multiple><el-option v-for="option in testScopeOptions" :key="option.value" :label="option.label" :value="option.value" /></el-select></el-form-item></div>
@@ -217,7 +217,6 @@ import { createBugFromTestCase, createTestCase, deleteTestCase, executeTestCase,
 import { createTestRun, deleteTestRun, fetchTestRun, fetchTestRuns, selectTestCases, updateTestRun } from '../api/testRuns'
 import { fetchUsers } from '../api/users'
 import { showActionError } from '../utils/actionFeedback'
-import WatchToggleButton from '../components/WatchToggleButton.vue'
 import { canManageTestCase, currentUserFromStorage } from '../utils/permissions'
 import { labelById, userLabel } from '../utils/referenceLabels'
 import { usePagination } from '../utils/usePagination'
@@ -302,6 +301,18 @@ const priorityLevelOptions = [
   { label: '⑤ 最低', value: '5' }
 ]
 const caseForm = reactive({ project_id: null, requirement_id: null, title: '', case_type: 'functional', test_scope: 'functional_test', test_scopes: ['functional_test'], default_tester_id: null, precondition: '', steps_content: '', expected_result: '' })
+const originalCaseTester = ref(null)
+const unchangedCaseTester = computed(() => {
+  const original = originalCaseTester.value
+  return original?.default_tester_id != null && original.project_id === caseForm.project_id && original.default_tester_id === caseForm.default_tester_id
+})
+const caseTesterOptions = computed(() => {
+  if (!caseForm.project_id) return []
+  return projectMemberUsers(users.value, membersForProject(caseForm.project_id), caseForm.project_id)
+})
+watch([caseTesterOptions, () => caseForm.default_tester_id, unchangedCaseTester], ([options, testerId]) => {
+  if (testerId && !unchangedCaseTester.value && !options.some(user => user.id === testerId)) caseForm.default_tester_id = null
+})
 const caseExecutionForm = reactive({ execute_time: '', steps_result_json: [] })
 const caseBugForm = reactive({ title: '', bug_type: DEFAULT_BUG_TYPE_KEY, severity: '3', priority: '3', reproduce_steps: '', actual_result: '' })
 const runForm = reactive({ project_id: null, iteration_id: null, name: '', test_owner_id: null, status: 'planning', remark: '' })
@@ -362,9 +373,10 @@ function defaultExecutionTime() {
   const pad = (value) => String(value).padStart(2, '0')
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`
 }
-function openCaseCreate() { editingCaseId.value = null; Object.assign(caseForm, { project_id: null, requirement_id: null, title: '', case_type: 'functional', test_scope: 'functional_test', test_scopes: ['functional_test'], default_tester_id: null, precondition: '', steps_content: '', expected_result: '' }); caseDialogVisible.value = true }
+function openCaseCreate() { editingCaseId.value = null; originalCaseTester.value = null; Object.assign(caseForm, { project_id: null, requirement_id: null, title: '', case_type: 'functional', test_scope: 'functional_test', test_scopes: ['functional_test'], default_tester_id: null, precondition: '', steps_content: '', expected_result: '' }); caseDialogVisible.value = true }
 function openCaseEdit(row) {
   editingCaseId.value = row.id
+  originalCaseTester.value = { project_id: row.project_id || null, default_tester_id: row.default_tester_id || null }
   Object.assign(caseForm, {
     project_id: row.project_id || null,
     requirement_id: row.requirement_id || null,

@@ -1,5 +1,6 @@
 import os
 import re
+import sys
 from collections.abc import MutableMapping
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -43,6 +44,17 @@ def prepare_test_database_from_environment(
     if not test_url:
         raise RuntimeError(
             f"{TEST_DATABASE_URL_ENV} is required; pytest is not allowed to use the application database"
+        )
+    target_url = make_url(test_url)
+    cached_settings = getattr(sys.modules.get("app.core.config"), "settings", None)
+    cached_engine = getattr(sys.modules.get("app.db.session"), "engine", None)
+    if (
+        cached_settings is not None and make_url(cached_settings.database_url) != target_url
+        or cached_engine is not None and cached_engine.url != target_url
+    ):
+        raise RuntimeError(
+            "Application database configuration was already loaded for another database; "
+            "start a fresh process and prepare the test database before importing application modules"
         )
     if _prepared_urls is not None and make_url(test_url) == _prepared_urls[1]:
         environment["DATABASE_URL"] = _prepared_urls[1].render_as_string(hide_password=False)

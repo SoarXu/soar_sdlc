@@ -77,3 +77,28 @@ def test_test_database_preparation_is_idempotent_in_one_process(monkeypatch):
     _source, target = prepare_test_database_from_environment(os.environ.copy())
 
     assert target.database.endswith("_test")
+
+
+def test_preparation_rejects_cached_application_database_before_any_database_reset(monkeypatch):
+    from types import SimpleNamespace
+    from app.core.config import settings
+
+    monkeypatch.setattr(test_database, "_prepared_urls", None)
+    monkeypatch.setattr(test_database, "_ApplicationDatabaseSettings", lambda: SimpleNamespace(database_url=SOURCE_URL))
+    monkeypatch.setattr(settings, "database_url", SOURCE_URL)
+    resets = []
+    monkeypatch.setattr(test_database, "recreate_mysql_test_database", lambda target: resets.append(target))
+
+    with pytest.raises(RuntimeError, match="already loaded"):
+        prepare_test_database_from_environment({"TEST_DATABASE_URL": SOURCE_URL.replace("/soar_sdlc", "/soar_sdlc_guard_test")})
+    assert resets == []
+
+
+def test_preparation_rejects_preloaded_engine_even_with_correct_cached_settings(monkeypatch):
+    import sys
+    from types import SimpleNamespace
+    from app.core.config import settings
+
+    monkeypatch.setitem(sys.modules, "app.db.session", SimpleNamespace(engine=SimpleNamespace(url=make_url(SOURCE_URL))))
+    with pytest.raises(RuntimeError, match="already loaded"):
+        prepare_test_database_from_environment({"TEST_DATABASE_URL": settings.database_url})

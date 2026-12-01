@@ -1678,6 +1678,67 @@ def test_runtime_routes_bug_type_to_target_status_and_records_resolution(client:
     assert history[-1]["selected_values"]["bug_type"] == "code_issue"
 
 
+@pytest.mark.parametrize("submit_mode", ["disabled", "from_review"])
+@pytest.mark.parametrize("bug_type", ["code_issue", "duplicate_issue"])
+def test_review_workflow_lists_actions_and_routes_bug_type_without_bypassing_repair(client, submit_mode, bug_type):
+    config = _create_system_template_scheme(client, f"Review routing {uuid4().hex[:8]}")
+    _enable_scheme(client, config["id"])
+    definition = _scheme_definition(client, config["id"], "bug")
+    project = client.post("/api/v1/projects", json={"name": f"Review project {uuid4().hex[:8]}", "assignee_rule_config_id": config["id"]}).json()
+    owner_id, token = _create_user("Review route handler", "developer")
+    _add_project_member(project["id"], owner_id, "developer")
+    bug = client.post("/api/v1/bugs", json={"project_id": project["id"], "title": "Review routing regression", "owner_id": owner_id}).json()
+    with SessionLocal() as db:
+        repair_id = db.query(WorkflowState.id).filter_by(definition_id=definition["id"], state_role="active_work").scalar()
+        verify_id = db.query(WorkflowTransition.from_state_id).filter_by(definition_id=definition["id"], action_key="verification_passed").scalar()
+        review = WorkflowState(definition_id=definition["id"], status_name="Code Review")
+        db.add(review)
+        db.flush()
+        submit = db.query(WorkflowTransition).filter_by(definition_id=definition["id"], action_key="submit_verification").one()
+        if submit_mode == "disabled":
+            submit.enabled = False
+        else:
+            submit.from_state_id = review.id
+        db.add(WorkflowTransition(definition_id=definition["id"], action_key="submit_review", action_name="提交评审",
+                                  from_state_id=repair_id, to_state_id=review.id, allowed_roles="current_handler"))
+        db.commit()
+    headers = {"Authorization": f"Bearer {token}"}
+    response = client.get(f"/api/v1/workflow-runtime/bug/{bug['id']}/transitions", headers=headers)
+    assert response.status_code == 200, response.text
+    actions = response.json()
+    assert "submit_review" in {item["action_key"] for item in actions}
+    assert "submit_verification" not in {item["action_key"] for item in actions}
+    confirm = next(item for item in actions if item["action_key"] == "confirm_bug_type")
+    assert set(confirm["allowed_target_state_ids"]) == {repair_id, verify_id}
+    executed = client.post(f"/api/v1/workflow-runtime/bug/{bug['id']}/transition", headers=headers,
+                           json={"transition_id": confirm["transition_id"], "payload": {"bug_type": bug_type}})
+    assert executed.status_code == 200, executed.text
+    assert executed.json()["resolved_target_state_id"] == (repair_id if bug_type == "code_issue" else verify_id)
+
+
+def test_batch_api_keeps_healthy_actions_when_another_bug_has_invalid_state_references(client):
+    project = client.post("/api/v1/projects", json={"name": f"Partial actions {uuid4().hex[:8]}"}).json()
+    owner_id, token = _create_user("Partial actions handler", "developer")
+    _add_project_member(project["id"], owner_id, "developer")
+    bugs = [client.post("/api/v1/bugs", json={"project_id": project["id"], "title": f"Batch bug {i}", "owner_id": owner_id}).json() for i in range(2)]
+    with SessionLocal() as db:
+        invalid = db.get(Bug, bugs[0]["id"])
+        invalid.current_state_id = db.query(WorkflowState.id).filter(WorkflowState.definition_id != invalid.workflow_definition_id).first()[0]
+        db.commit()
+    headers = {"Authorization": f"Bearer {token}"}
+    response = client.post("/api/v1/workflow-runtime/transitions/batch", headers=headers,
+                           json={"items": [{"object_type": "bug", "id": bug["id"]} for bug in bugs]})
+    assert response.status_code == 200, response.text
+    invalid, healthy = response.json()["items"]
+    assert invalid["error"]["message"]
+    assert invalid["transitions"] == []
+    assert healthy["error"] is None
+    single = client.get(f"/api/v1/workflow-runtime/bug/{bugs[1]['id']}/transitions", headers=headers)
+    assert single.status_code == 200, single.text
+    assert healthy["transitions"] == single.json()
+    assert "submit_verification" in {item["action_key"] for item in healthy["transitions"]}
+
+
 def test_bug_routing_modes_reject_forged_targets_and_audit_reclassification(client: TestClient):
     project_id = client.post(
         "/api/v1/projects",

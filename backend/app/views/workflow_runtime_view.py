@@ -64,6 +64,7 @@ class WorkflowTransitionBatchResultItem(BaseModel):
     object_type: str
     id: int
     transitions: list[WorkflowTransitionActionRead] = Field(default_factory=list)
+    error: dict[str, Any] | None = None
 
 
 class WorkflowTransitionBatchRead(BaseModel):

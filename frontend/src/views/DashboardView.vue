@@ -578,8 +578,13 @@ async function loadWorkflowTransitions(data) {
     workflowTransitions.value = Object.fromEntries(
       (response.items || []).map((item) => [`${item.object_type}:${item.id}`, item.transitions || []])
     )
-  } catch {
+    const failedItems = (response.items || []).filter((item) => item.error)
+    if (failedItems.length) {
+      ElMessage.warning(`${failedItems.length} 条事项的工作流操作加载失败，请检查工作流配置`)
+    }
+  } catch (error) {
     workflowTransitions.value = {}
+    showActionError(error, '工作流操作加载失败，请重试')
   }
 }
 

@@ -4,6 +4,7 @@ from typing import Any
 from fastapi import HTTPException, status
 from sqlalchemy.orm import Session
 
+from app.core.api_error_contract import normalize_http_exception_detail
 from app.models.audit_log import AuditLog
 from app.services.business_component_service import (
     active_primary_component_members,
@@ -138,22 +139,24 @@ def batch_available_transitions(
     ensure_default_workflow_templates(db)
     with workflow_runtime_batch_cache(db):
         _prime_batch_available_transitions(db, payload, actor)
-        return WorkflowTransitionBatchRead(
-            items=[
-                WorkflowTransitionBatchResultItem(
-                    object_type=item.object_type,
-                    id=item.id,
-                    transitions=list_available_transitions(
-                        db,
-                        item.object_type,
-                        item.id,
-                        actor,
-                        prepare_templates=False,
-                    ),
+        results = []
+        for item in payload.items:
+            try:
+                transitions = list_available_transitions(
+                    db, item.object_type, item.id, actor, prepare_templates=False,
                 )
-                for item in payload.items
-            ]
-        )
+            except HTTPException as exc:
+                if exc.status_code not in {status.HTTP_404_NOT_FOUND, status.HTTP_409_CONFLICT}:
+                    raise
+                results.append(WorkflowTransitionBatchResultItem(
+                    object_type=item.object_type, id=item.id,
+                    error=normalize_http_exception_detail(exc),
+                ))
+            else:
+                results.append(WorkflowTransitionBatchResultItem(
+                    object_type=item.object_type, id=item.id, transitions=transitions,
+                ))
+        return WorkflowTransitionBatchRead(items=results)
 
 
 def _prime_batch_available_transitions(
@@ -1659,26 +1662,32 @@ def _state_for_id(db: Session, definition_id: int, state_id: int) -> WorkflowSta
 
 
 def _bug_dictionary_target_state_ids(db: Session, definition_id: int) -> dict[bool, int]:
-    action_sources = {
-        action_key: state_id
-        for action_key, state_id in db.query(
-            WorkflowTransition.action_key,
-            WorkflowTransition.from_state_id,
-        ).filter(
-            WorkflowTransition.definition_id == definition_id,
-            WorkflowTransition.action_key.in_(("submit_verification", "verification_passed")),
-            WorkflowTransition.enabled.is_(True),
-        )
-    }
-    if not action_sources.get("submit_verification") or not action_sources.get("verification_passed"):
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=f"Bug workflow definition {definition_id} has incomplete dictionary routing actions",
-        )
-    return {
-        True: int(action_sources["submit_verification"]),
-        False: int(action_sources["verification_passed"]),
-    }
+    def load_targets():
+        # Repair is a state role; submission may be disabled or moved behind Code Review.
+        repair = state_for_role(db, definition_id, "active_work")
+        verification_ids = {
+            state_id for (state_id,) in db.query(WorkflowState.id).join(
+                WorkflowTransition, WorkflowTransition.from_state_id == WorkflowState.id,
+            ).filter(
+                WorkflowState.definition_id == definition_id,
+                WorkflowState.enabled.is_(True),
+                WorkflowTransition.definition_id == definition_id,
+                WorkflowTransition.action_key == "verification_passed",
+                WorkflowTransition.enabled.is_(True),
+            )
+        }
+        if len(verification_ids) != 1 or repair.id in verification_ids:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail={
+                    "code": "BUG_DICTIONARY_ROUTING_INVALID",
+                    "message": "缺陷类型路由必须配置唯一且启用的待验证状态，并与修复状态区分",
+                    "definition_id": definition_id,
+                },
+            )
+        return {True: repair.id, False: verification_ids.pop()}
+
+    return cached_runtime_value(db, "bug_dictionary_targets", definition_id, load_targets)
 
 
 def _apply_domain_payload(

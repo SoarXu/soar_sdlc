@@ -1794,9 +1794,24 @@ async function submitBug() {
   if (!bugForm.title.trim()) return ElMessage.warning('请填写 Bug 标题')
   saving.value = true
   try {
-    const { primary_component_id, ...formData } = bugForm
-    const payload = { ...formData, project_id: projectId.value, iteration_id: bugForm.iteration_id || null, requirement_id: bugForm.requirement_id || null, task_id: bugForm.task_id || null, test_case_id: bugForm.test_case_id || null, test_run_id: bugForm.test_run_id || null, owner_id: bugForm.owner_id || null, proposer: bugForm.proposer || null }
-    if (!editingBugId.value) payload.primary_component_id = primary_component_id || null
+    const payload = {
+      project_id: projectId.value,
+      title: bugForm.title,
+      iteration_id: bugForm.iteration_id || null,
+      requirement_id: bugForm.requirement_id || null,
+      task_id: bugForm.task_id || null,
+      test_case_id: bugForm.test_case_id || null,
+      test_run_id: bugForm.test_run_id || null,
+      bug_type: bugForm.bug_type,
+      severity: bugForm.severity,
+      priority: bugForm.priority,
+      owner_id: bugForm.owner_id || null,
+      proposer: bugForm.proposer || null,
+      reproduce_steps: bugForm.reproduce_steps,
+      expected_result: bugForm.expected_result,
+      actual_result: bugForm.actual_result,
+    }
+    if (!editingBugId.value) payload.primary_component_id = bugForm.primary_component_id || null
     if (editingBugId.value) await updateBug(editingBugId.value, payload)
     else await createBug(payload)
     bugDialogVisible.value = false

@@ -517,6 +517,9 @@ def test_bug_activation_routes_using_final_handler_and_exposes_next_action(clien
         db.commit()
     actions = client.get(f"/api/v1/workflow-runtime/bug/{bug['id']}/transitions").json()
     activate = next(row for row in actions if row["action_key"] == "activate")
+    target_field = next(field for field in activate["form_config"]["fields"] if field["field"] == "target_iteration_id")
+    assert target_field.get("default_value") == iteration_id
+    assert {"label": "Activation routing", "value": iteration_id} in target_field["options"]
     assert handler_id in activate["eligible_assignee_ids"]
     assert outsider_id not in activate["eligible_assignee_ids"]
     assert inactive_id not in activate["eligible_assignee_ids"]
@@ -526,7 +529,7 @@ def test_bug_activation_routes_using_final_handler_and_exposes_next_action(clien
             json={"action_key": "activate", "next_owner_id": invalid_id, "payload": {"reason": "Invalid handler"}},
         )
         assert rejected.status_code == 422, rejected.text
-    request = {"action_key": "activate", "payload": {"reason": "Reproduced"}}
+    request = {"action_key": "activate", "payload": {"reason": "Reproduced", "target_iteration_id": target_field["default_value"]}}
     if select_handler:
         request["next_owner_id"] = handler_id
     result = client.post(f"/api/v1/workflow-runtime/bug/{bug['id']}/transition", json=request)

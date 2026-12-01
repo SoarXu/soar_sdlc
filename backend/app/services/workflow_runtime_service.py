@@ -2059,10 +2059,9 @@ def _bug_activation_transition_read(
             continue
         if bug.project_id not in iteration_scoped_project_ids(db, iteration.id):
             continue
-        if source_is_active and iteration.id == bug.iteration_id:
-            continue
         options.append({"label": iteration.name, "value": iteration.id})
 
+    default_iteration_id = next((option["value"] for option in options if option["value"] == bug.iteration_id), None)
     form_config = dict(transition_read.form_config or {})
     fields = [dict(field) for field in form_config.get("fields") or []]
     fields = [field for field in fields if field.get("field") != "target_iteration_id"]
@@ -2106,6 +2105,7 @@ def _bug_activation_transition_read(
             "type": "select",
             "required": not source_is_active,
             "options": options,
+            "default_value": default_iteration_id,
         },
     ]
     form_config["fields"] = fields

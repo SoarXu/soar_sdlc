@@ -1648,7 +1648,20 @@ def test_requirement_defer_rejects_boolean_and_float_target_iteration_id(client:
     assert deferred.json()["detail"]["code"] == "INVALID_TARGET_ITERATION_ID"
 
 
-def test_runtime_routes_bug_type_to_target_status_and_records_resolution(client: TestClient):
+@pytest.mark.parametrize("bug_type,is_real_bug,expected_status", [
+    ("code_issue", True, "修复中"),
+    ("configuration_issue", True, "修复中"),
+    ("data_issue", True, "修复中"),
+    ("environment_issue", None, "待验证"),
+    ("requirement_issue", None, "待验证"),
+    ("design_as_intended", False, "待验证"),
+    ("duplicate_issue", False, "待验证"),
+    ("cannot_reproduce", False, "待验证"),
+    ("operation_issue", False, "待验证"),
+])
+def test_runtime_routes_bug_type_to_target_status_and_records_resolution(
+    client: TestClient, bug_type: str, is_real_bug: bool | None, expected_status: str,
+):
     project_id = client.post(
         "/api/v1/projects",
         json={"name": f"Default Bug Routing Project {uuid4().hex[:8]}"},
@@ -1664,18 +1677,23 @@ def test_runtime_routes_bug_type_to_target_status_and_records_resolution(client:
         f"/api/v1/workflow-runtime/bug/{bug['id']}/transition",
         json={
             "action_key": "confirm_bug_type",
-            "payload": {"selected_values": {"bug_type": "code_issue"}},
+            "payload": {"selected_values": {"bug_type": bug_type}},
         },
         headers={"Authorization": f"Bearer {developer_token}"},
     )
 
-    assert executed.status_code == 200
-    assert executed.json()["status_name"] == "修复中"
-    assert executed.json()["resolved_target_status"] == "修复中"
+    assert executed.status_code == 200, executed.text
+    assert executed.json()["status_name"] == expected_status
+    assert executed.json()["resolved_target_status"] == expected_status
     history = client.get(f"/api/v1/bugs/{bug['id']}/status-operations").json()
-    assert history[-1]["resolved_target_status"] == "修复中"
+    assert history[-1]["resolved_target_status"] == expected_status
     assert history[-1]["to_state_id"] == executed.json()["resolved_target_state_id"]
-    assert history[-1]["selected_values"]["bug_type"] == "code_issue"
+    assert history[-1]["selected_values"]["bug_type"] == bug_type
+    assert history[-1]["selected_values"]["is_real_bug"] is is_real_bug
+    detail = client.get(f"/api/v1/bugs/{bug['id']}").json()
+    assert detail["bug_type"] == bug_type
+    assert detail["status_name"] == expected_status
+    assert detail["owner_id"] == history[-1]["next_owner_id"]
 
 
 @pytest.mark.parametrize("submit_mode", ["disabled", "from_review"])

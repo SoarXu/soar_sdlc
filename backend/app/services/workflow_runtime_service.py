@@ -429,6 +429,28 @@ def _execute_transition(
             }
         )
     _apply_domain_payload(db, object_type, item, transition, request, actor, selected_values)
+    handler_routing = None
+    is_bug_activation = object_type == "bug" and transition.action_key == "activate"
+    if is_bug_activation:
+        # Activation can move to another project/workflow and iteration. Resolve
+        # its owner against the repair state there, then choose the final state.
+        context = getattr(item, "_maintenance_activation_context", None)
+        definition_id = context["workflow_values"]["workflow_definition_id"] if context else transition.definition_id
+        repair_state = state_for_role(db, definition_id, "active_work")
+        item.workflow_definition_id = definition_id
+        item.current_state_id = repair_state.id
+        handler_routing = _next_owner_resolution(db, object_type, item, transition, request, actor, transition.action_key)
+        final_owner_id = handler_routing["final_owner_id"]
+        if final_owner_id is not None:
+            _ensure_reactivation_handler_eligible(db, item, final_owner_id)
+        elif not _transition_allows_unassigned(transition):
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                                detail={"code": "UNASSIGNED_NOT_ALLOWED", "message": "Please select an eligible handler"})
+        resolved_target_state = repair_state if final_owner_id is not None else state_for_role(db, definition_id, "unassigned")
+        resolved_target_status = resolved_target_state.status_name
+        item.current_state_id = resolved_target_state.id
+        if context:
+            context["workflow_values"]["current_state_id"] = resolved_target_state.id
     _run_transition_validator(db, object_type, item, transition, resolved_target_state)
     automation_results = _run_transition_automations(
         db,
@@ -440,12 +462,13 @@ def _execute_transition(
         None,
         transition,
     )
-    item.workflow_definition_id = transition.definition_id
+    if not is_bug_activation:
+        item.workflow_definition_id = transition.definition_id
     item.current_state_id = resolved_target_state.id
     if object_type == "iteration" and transition.action_key == "start":
         db.flush()
         _sync_iteration_start_hierarchy(db, item, request, actor)
-    handler_routing = _next_owner_resolution(
+    handler_routing = handler_routing or _next_owner_resolution(
         db,
         object_type,
         item,
@@ -499,7 +522,7 @@ def _execute_transition(
         action=transition.action_key,
         from_status=from_status,
         to_status=resolved_target_status,
-        workflow_definition_id=transition.definition_id,
+        workflow_definition_id=item.workflow_definition_id,
         from_state_id=current_state.id,
         to_state_id=resolved_target_state.id,
         from_state_name=current_state.status_name,
@@ -1661,7 +1684,7 @@ def _state_for_id(db: Session, definition_id: int, state_id: int) -> WorkflowSta
     return state_record
 
 
-def _bug_dictionary_target_state_ids(db: Session, definition_id: int) -> dict[bool, int]:
+def _bug_dictionary_target_state_ids(db: Session, definition_id: int) -> dict[bool | None, int]:
     def load_targets():
         # Repair is a state role; submission may be disabled or moved behind Code Review.
         repair = state_for_role(db, definition_id, "active_work")
@@ -1685,7 +1708,10 @@ def _bug_dictionary_target_state_ids(db: Session, definition_id: int) -> dict[bo
                     "definition_id": definition_id,
                 },
             )
-        return {True: repair.id, False: verification_ids.pop()}
+        verification_id = verification_ids.pop()
+        # Environment/requirement issues deliberately have an undecided
+        # classification. Like non-bugs, they go to verification, not repair.
+        return {True: repair.id, False: verification_id, None: verification_id}
 
     return cached_runtime_value(db, "bug_dictionary_targets", definition_id, load_targets)
 
@@ -1951,19 +1977,29 @@ def _reactivation_handler_eligibility(
         return False, {"code": "OWNER_NOT_PROJECT_MEMBER", "message": "原处理人已离开当前项目"}
     original_state_id = bug.current_state_id
     original_owner_id = bug.owner_id
-    try:
-        if target_state_id is not None:
-            bug.current_state_id = target_state_id
-        bug.owner_id = user_id
-        if not owner_has_executable_current_action(db, "bug", bug, user):
-            return False, {
-                "code": "OWNER_ROLE_NOT_ELIGIBLE",
-                "message": "原处理人角色不符合目标状态处理要求",
-            }
-        return True, None
-    finally:
-        bug.current_state_id = original_state_id
-        bug.owner_id = original_owner_id
+    original_definition_id = bug.workflow_definition_id
+    original_state = bug.current_state
+    # Candidate checks are previews, including on GET. Never flush their
+    # temporary owner/state into the persisted work item.
+    with db.no_autoflush:
+        try:
+            if target_state_id is not None:
+                target_state = db.get(WorkflowState, target_state_id)
+                bug.current_state_id = target_state_id
+                bug.current_state = target_state
+                bug.workflow_definition_id = target_state.definition_id
+            bug.owner_id = user_id
+            if not owner_has_executable_current_action(db, "bug", bug, user):
+                return False, {
+                    "code": "OWNER_ROLE_NOT_ELIGIBLE",
+                    "message": "原处理人角色不符合目标状态处理要求",
+                }
+            return True, None
+        finally:
+            bug.current_state = original_state
+            bug.current_state_id = original_state_id
+            bug.workflow_definition_id = original_definition_id
+            bug.owner_id = original_owner_id
 
 
 def _reactivation_handler_is_eligible(db: Session, bug: Bug, user_id: int | None, target_state_id: int | None = None) -> bool:
@@ -2030,7 +2066,23 @@ def _bug_activation_transition_read(
     form_config = dict(transition_read.form_config or {})
     fields = [dict(field) for field in form_config.get("fields") or []]
     fields = [field for field in fields if field.get("field") != "target_iteration_id"]
-    target_state = db.query(WorkflowState).filter(WorkflowState.id == transition_read.to_state_id).first()
+    repair_state = state_for_role(db, bug.workflow_definition_id, "active_work")
+    unassigned_state = state_for_role(db, bug.workflow_definition_id, "unassigned")
+    candidate_ids = [
+        user_id for (user_id,) in db.query(ProjectMember.user_id).filter(
+            ProjectMember.project_id == bug.project_id,
+        ).distinct().order_by(ProjectMember.user_id.asc()).all()
+        if _reactivation_handler_is_eligible(db, bug, user_id, repair_state.id)
+    ]
+    component_route = resolve_component_transition_route(db, "bug", bug, transition)
+    if component_route and component_route["next_owner_mode"] == "manual":
+        candidate_ids = [user_id for user_id in candidate_ids if user_id in component_route["eligible_manual_owner_ids"]]
+    owner_eligible, unavailable_reason = _reactivation_handler_eligibility(db, bug, bug.owner_id, repair_state.id)
+    if owner_eligible and bug.owner_id not in candidate_ids:
+        owner_eligible = False
+        unavailable_reason = {"code": "OWNER_ROLE_NOT_ELIGIBLE", "message": "原处理人角色不符合目标状态处理要求"}
+    recommended_owner_id = bug.owner_id if owner_eligible else None
+    target_state = repair_state if recommended_owner_id is not None else unassigned_state
     fields[0:0] = [
         {"field": "source_iteration", "label": "原迭代", "type": "text", "readonly": True,
          "default_value": source_iteration.name if source_iteration else "未关联迭代"},
@@ -2061,13 +2113,6 @@ def _bug_activation_transition_read(
     allow_unassigned = _transition_allows_unassigned(transition)
     form_config["allow_unassigned"] = allow_unassigned
     ui_config = dict(transition_read.ui_config or {})
-    owner_eligible, unavailable_reason = _reactivation_handler_eligibility(
-        db,
-        bug,
-        bug.owner_id,
-        transition_read.to_state_id,
-    )
-    recommended_owner_id = bug.owner_id if owner_eligible else None
     ui_config.update(
         {
             "allow_unassigned": allow_unassigned,
@@ -2076,6 +2121,10 @@ def _bug_activation_transition_read(
             "original_owner_id": bug.owner_id,
             "original_owner_eligible": owner_eligible,
             "original_owner_unavailable_reason": unavailable_reason,
+            "activation_target_statuses": {
+                "with_owner": repair_state.status_name,
+                "without_owner": unassigned_state.status_name,
+            },
         }
     )
     return transition_read.model_copy(
@@ -2083,6 +2132,7 @@ def _bug_activation_transition_read(
             "requires_form": True,
             "form_config": form_config,
             "ui_config": ui_config,
+            "eligible_assignee_ids": candidate_ids,
         }
     )
 

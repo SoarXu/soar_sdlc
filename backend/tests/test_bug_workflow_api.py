@@ -7,6 +7,7 @@ from sqlalchemy import text
 from app.core.security import create_access_token, get_password_hash
 from app.db.session import SessionLocal
 from app.models.bug import Bug
+from app.models.business_component import BusinessComponent, BusinessComponentMember, BusinessComponentTransitionRoute, WorkItemComponent
 from app.models.iteration import Iteration
 from app.models.project import Project
 from app.models.project_member import ProjectMember
@@ -99,7 +100,7 @@ def _create_bug(client: TestClient, **overrides) -> dict:
     payload.update(overrides)
     response = client.post("/api/v1/bugs", json=payload)
     assert response.status_code == 200
-    assert response.json()["status_name"] == "待处理"
+    assert response.json()["status_name"] in {"待处理", "待分派"}
     return response.json()
 
 
@@ -114,7 +115,7 @@ def test_bug_crud_keeps_status_changes_on_workflow_runtime(client: TestClient):
     assert updated.status_code == 422
     unchanged = client.get(f"/api/v1/bugs/{bug['id']}").json()
     assert unchanged["title"] == bug["title"]
-    assert unchanged["status_name"] == "待处理"
+    assert unchanged["status_name"] == bug["status_name"]
     assert history.status_code == 200
 
 
@@ -224,7 +225,8 @@ def test_bug_project_only_update_rejects_existing_iteration_scope_mismatch(clien
     assert client.get(f"/api/v1/bugs/{bug['id']}").json()["project_id"] == scoped_project_id
 
 
-def test_closed_bug_reactivates_into_active_iteration_and_retains_eligible_handler(client: TestClient):
+@pytest.mark.parametrize("select_handler", [True, False])
+def test_closed_bug_reactivates_into_active_iteration_and_retains_eligible_handler(client: TestClient, select_handler: bool):
     reporter_id, reporter_token = _create_user("tester")
     handler_id, _ = _create_user("developer")
     project_id = _create_project(client)
@@ -275,12 +277,13 @@ def test_closed_bug_reactivates_into_active_iteration_and_retains_eligible_handl
     assert activate_action["ui_config"]["recommended_owner_id"] == handler_id
     assert activate_action["ui_config"]["resolved_default_owner_id"] == handler_id
     assert activate_action["ui_config"]["original_owner_unavailable_reason"] is None
+    assert handler_id in activate_action["eligible_assignee_ids"]
 
     reactivated = client.post(
         f"/api/v1/workflow-runtime/bug/{bug['id']}/transition",
         json={
             "action_key": "activate",
-            "next_owner_id": handler_id,
+            **({"next_owner_id": handler_id} if select_handler else {}),
             "payload": {
                 "reason": "Issue reproduced",
                 "target_iteration_id": target_iteration_id,
@@ -293,6 +296,7 @@ def test_closed_bug_reactivates_into_active_iteration_and_retains_eligible_handl
     assert reactivated.status_code == 200, reactivated.text
     assert reactivated.json()["id"] == bug["id"]
     assert reactivated.json()["owner_id"] == handler_id
+    assert reactivated.json()["status_name"] == "修复中"
     assert reactivated.json()["operation_log_id"]
     audit_trail = reactivated.json()["audit_trail"]
     assert audit_trail["source_iteration_id"] == source_iteration_id
@@ -306,6 +310,12 @@ def test_closed_bug_reactivates_into_active_iteration_and_retains_eligible_handl
     assert reactivated.json()["selected_values"]["recommended_owner_id"] == handler_id
     detail = client.get(f"/api/v1/bugs/{bug['id']}").json()
     assert detail["iteration_id"] == target_iteration_id
+    assert detail["current_state_id"] == reactivated.json()["resolved_target_state_id"]
+    history = client.get(f"/api/v1/bugs/{bug['id']}/status-operations").json()
+    activation_logs = [row for row in history if row["action"] == "activate"]
+    assert len(activation_logs) == 1
+    assert activation_logs[0]["to_status"] == "修复中"
+    assert activation_logs[0]["to_state_id"] == detail["current_state_id"]
     assert detail["reopen_count"] == 1
     assert [row["iteration_id"] for row in detail["iteration_history"]] == [source_iteration_id, target_iteration_id]
     assert detail["iteration_history"][0]["status_name_at_leave"] == "已关闭"
@@ -411,10 +421,12 @@ def test_closed_bug_reactivates_into_maintenance_component(client: TestClient):
 
     assert reactivated.status_code == 200, reactivated.text
     assert reactivated.json()["selected_values"].get("target_project_id") == maintenance_project_id
+    assert reactivated.json()["status_name"] == "修复中"
     detail = client.get(f"/api/v1/bugs/{bug['id']}").json()
     assert detail["project_id"] == maintenance_project_id
     assert detail["iteration_id"] == target_iteration_id
     assert detail["primary_component"]["id"] == component["id"]
+    assert detail["current_state_id"] == reactivated.json()["resolved_target_state_id"]
     assert reactivated.json()["selected_values"]["source_project_id"] == source_project_id
     assert reactivated.json()["selected_values"]["target_project_id"] == maintenance_project_id
 
@@ -477,6 +489,96 @@ def test_bug_reactivation_rejects_invalid_legacy_iteration_id(client: TestClient
 
     assert reactivated.status_code == 422
     assert reactivated.json()["detail"]["code"] == "INVALID_TARGET_ITERATION_ID"
+
+
+@pytest.mark.parametrize("select_handler", [True, False])
+def test_bug_activation_routes_using_final_handler_and_exposes_next_action(client: TestClient, select_handler: bool):
+    project_id = _create_project(client)
+    handler_id, handler_token = _create_user("developer")
+    outsider_id, _ = _create_user("developer")
+    inactive_id, _ = _create_user("developer")
+    _add_member(project_id, handler_id, "developer")
+    _add_member(project_id, inactive_id, "developer")
+    iteration_id = _create_iteration(client, project_id, "Activation routing", active=True)
+    created = client.post("/api/v1/bugs", json={
+        "project_id": project_id, "iteration_id": iteration_id, "title": "Final activation handler",
+    })
+    assert created.status_code == 200, created.text
+    bug = created.json()
+    _set_bug_closed(bug["id"])
+    with SessionLocal() as db:
+        db.get(Bug, bug["id"]).owner_id = None
+        db.query(User).filter(User.id == inactive_id).update({"is_active": False})
+        transition = db.query(WorkflowTransition).filter(
+            WorkflowTransition.definition_id == bug["workflow_definition_id"],
+            WorkflowTransition.action_key == "activate",
+        ).one()
+        transition.handler_rule = {**(transition.handler_rule or {}), "allow_manual_owner": False}
+        db.commit()
+    actions = client.get(f"/api/v1/workflow-runtime/bug/{bug['id']}/transitions").json()
+    activate = next(row for row in actions if row["action_key"] == "activate")
+    assert handler_id in activate["eligible_assignee_ids"]
+    assert outsider_id not in activate["eligible_assignee_ids"]
+    assert inactive_id not in activate["eligible_assignee_ids"]
+    for invalid_id in (outsider_id, inactive_id):
+        rejected = client.post(
+            f"/api/v1/workflow-runtime/bug/{bug['id']}/transition",
+            json={"action_key": "activate", "next_owner_id": invalid_id, "payload": {"reason": "Invalid handler"}},
+        )
+        assert rejected.status_code == 422, rejected.text
+    request = {"action_key": "activate", "payload": {"reason": "Reproduced"}}
+    if select_handler:
+        request["next_owner_id"] = handler_id
+    result = client.post(f"/api/v1/workflow-runtime/bug/{bug['id']}/transition", json=request)
+    assert result.status_code == 200, result.text
+    data = result.json()
+    with SessionLocal() as db:
+        row = db.get(Bug, bug["id"])
+        state = db.get(WorkflowState, row.current_state_id)
+        assert state.state_role == ("active_work" if select_handler else "unassigned")
+        assert row.owner_id == (handler_id if select_handler else None)
+        assert row.reopen_count == 1
+        assert row.current_state_id == data["resolved_target_state_id"]
+    actions = client.get(
+        f"/api/v1/workflow-runtime/bug/{bug['id']}/transitions",
+        headers={"Authorization": f"Bearer {handler_token}"},
+    ).json()
+    action_keys = {row["action_key"] for row in actions}
+    assert ("confirm_bug_type" if select_handler else "claim") in action_keys
+
+
+def test_bug_activation_candidates_respect_component_manual_route(client: TestClient):
+    project_id = _create_project(client)
+    handler_id, _ = _create_user("developer")
+    other_id, _ = _create_user("developer")
+    for user_id in (handler_id, other_id):
+        _add_member(project_id, user_id, "developer")
+    bug = _create_bug(client, project_id=project_id)
+    _set_bug_closed(bug["id"])
+    with SessionLocal() as db:
+        component = BusinessComponent(project_id=project_id, name="Restricted activation")
+        db.add(component)
+        db.flush()
+        role_id = db.query(RoleCapability.role_id).filter(RoleCapability.capability == "developer").scalar()
+        for user_id in (handler_id, other_id):
+            db.add(BusinessComponentMember(component_id=component.id, user_id=user_id, role_id=role_id))
+        db.add(WorkItemComponent(
+            object_type="bug", object_id=bug["id"], component_id=component.id,
+            relation_type="primary", component_name_snapshot=component.name,
+        ))
+        transition = db.query(WorkflowTransition).filter(
+            WorkflowTransition.definition_id == bug["workflow_definition_id"], WorkflowTransition.action_key == "activate",
+        ).one()
+        db.add(BusinessComponentTransitionRoute(
+            component_id=component.id, object_type="bug", transition_id=transition.id,
+            eligible_member_mode="users", eligible_user_ids=str(handler_id), next_owner_mode="manual",
+        ))
+        db.commit()
+    response = client.get(f"/api/v1/workflow-runtime/bug/{bug['id']}/transitions")
+    assert response.status_code == 200, response.text
+    action = next(row for row in response.json() if row["action_key"] == "activate")
+    assert handler_id in action["eligible_assignee_ids"]
+    assert other_id not in action["eligible_assignee_ids"]
 
 
 def test_bug_reactivation_drops_original_handler_who_is_not_a_project_member(client: TestClient):

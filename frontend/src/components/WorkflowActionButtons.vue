@@ -53,7 +53,7 @@
         >
           <el-input
             v-if="field.readonly"
-            :model-value="formPayload[field.field]"
+            :model-value="readonlyFieldValue(field)"
             disabled
           />
           <el-select
@@ -353,6 +353,15 @@ const eligibleAssigneeUsers = computed(() => {
   const eligibleIdSet = new Set(eligibleIds)
   return users.value.filter((user) => eligibleIdSet.has(user.id))
 })
+
+function readonlyFieldValue(field) {
+  const statuses = activeAction.value?.ui_config?.activation_target_statuses
+  if (field.field === 'target_status' && statuses) {
+    const ownerId = nextOwnerId.value || activeAction.value?.ui_config?.recommended_owner_id
+    return ownerId ? statuses.with_owner : statuses.without_owner
+  }
+  return formPayload[field.field]
+}
 
 function buttonType(action) {
   return action?.button_type || action?.ui_config?.button_type || 'primary'

@@ -24,6 +24,14 @@ export function reopenTestRun(id) {
   return http.post(`/test-runs/${id}/reopen`)
 }
 
+export function startTestRunExecutionSession(id) {
+  return http.post(`/test-runs/${id}/execution-sessions`)
+}
+
+export function finishTestRunExecutionSession(id, sessionId) {
+  return http.post(`/test-runs/${id}/execution-sessions/${sessionId}/finish`)
+}
+
 export function deleteTestRun(id) {
   return http.delete(`/test-runs/${id}`)
 }

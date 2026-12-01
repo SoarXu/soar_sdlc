@@ -1,7 +1,8 @@
 <template>
   <el-dialog v-model="visible" :title="`执行测试单${run?.name ? ` · ${run.name}` : ''}`" width="1040px"
     class="test-run-execution-dialog" style="max-width: calc(100vw - 32px)" top="5vh"
-    :close-on-click-modal="false" :close-on-press-escape="false" :show-close="!saving" :before-close="beforeClose" destroy-on-close>
+    :close-on-click-modal="false" :close-on-press-escape="false" :show-close="!busy" :before-close="beforeClose" destroy-on-close>
+    <el-alert v-if="finishError" :title="finishError" type="error" :closable="false" show-icon />
     <div v-if="total && !complete" class="run-execution-progress">
       <div class="run-execution-progress-line">
         <strong role="status" aria-live="polite">第 {{ currentIndex + 1 }} 个用例，共 {{ total }} 个</strong>
@@ -20,7 +21,7 @@
         <template #extra><el-button :disabled="loading" @click="retry">重试</el-button></template>
       </el-result>
       <el-empty v-else-if="!loading && !total" description="此测试单尚未选择用例，请先选择用例" />
-      <el-form v-else-if="testCase" :key="current.id" label-position="top" :disabled="saving || loading">
+      <el-form v-else-if="testCase" :key="current.id" label-position="top" :disabled="busy || loading">
         <div class="run-execution-context">
           <div><span class="run-execution-label">前置条件</span><div class="rich-text" v-html="safeTestCaseHtml(testCase.precondition)"></div></div>
           <el-form-item label="执行时间"><el-date-picker v-model="form.execute_time" type="datetime" value-format="YYYY-MM-DDTHH:mm:ss" /></el-form-item>
@@ -28,8 +29,8 @@
         <el-table :data="form.steps_result_json" border class="run-execution-steps">
           <el-table-column label="步骤" min-width="220"><template #default="{ row }"><div class="rich-text" v-html="safeExecutionCellHtml(row.step, row.rich_content)"></div></template></el-table-column>
           <el-table-column label="预期" min-width="220"><template #default="{ row }"><div class="rich-text" v-html="safeExecutionCellHtml(row.expected, row.rich_content)"></div></template></el-table-column>
-          <el-table-column label="测试结果" width="130"><template #default="{ row }"><el-select v-model="row.result" aria-label="测试结果" :disabled="saving || loading"><el-option v-for="option in resultOptions" :key="option.value" :label="option.label" :value="option.value" /></el-select></template></el-table-column>
-          <el-table-column label="实际情况" min-width="240"><template #default="{ row }"><div :inert="saving || loading"><RichTextPasteEditor :model-value="safeExecutionActualHtml(row)" placeholder="选填，可输入文字或粘贴截图" @update:model-value="updateExecutionActual(row, $event)" /></div></template></el-table-column>
+          <el-table-column label="测试结果" width="130"><template #default="{ row }"><el-select v-model="row.result" aria-label="测试结果" :disabled="busy || loading"><el-option v-for="option in resultOptions" :key="option.value" :label="option.label" :value="option.value" /></el-select></template></el-table-column>
+          <el-table-column label="实际情况" min-width="240"><template #default="{ row }"><div :inert="busy || loading"><RichTextPasteEditor :model-value="safeExecutionActualHtml(row)" placeholder="选填，可输入文字或粘贴截图" @update:model-value="updateExecutionActual(row, $event)" /></div></template></el-table-column>
         </el-table>
         <div class="run-execution-history">
           <h4>历史执行记录 <span>{{ history.length }} 次</span></h4>
@@ -53,9 +54,9 @@
       <div class="run-execution-footer">
         <span v-if="testCase && !complete">保存后自动进入下一条用例</span><span v-else></span>
         <div>
-          <el-button :disabled="saving" @click="close">{{ complete ? '关闭' : '结束执行' }}</el-button>
-          <el-button v-if="current && !complete" :disabled="saving || loading" @click="skip">跳过此用例</el-button>
-          <el-button v-if="testCase && !complete" type="primary" :loading="saving" :disabled="loading || !!error" @click="saveCurrent">{{ currentIndex + 1 === total ? '保存并结束本轮' : '保存并执行下一条' }}</el-button>
+          <el-button :disabled="saving" :loading="finishing" @click="close">{{ complete && !finishError ? '关闭' : '结束执行' }}</el-button>
+          <el-button v-if="current && !complete" :disabled="busy || loading" @click="skipCurrent">跳过此用例</el-button>
+          <el-button v-if="testCase && !complete" type="primary" :loading="saving" :disabled="finishing || loading || !!error" @click="saveCurrent">{{ currentIndex + 1 === total ? '保存并结束本轮' : '保存并执行下一条' }}</el-button>
         </div>
       </div>
     </template>
@@ -63,8 +64,8 @@
 </template>
 
 <script setup>
-import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
-import { fetchTestRun, updateTestRunCase } from '../api/testRuns'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { fetchTestRun, updateTestRunCase, startTestRunExecutionSession, finishTestRunExecutionSession } from '../api/testRuns'
 import { fetchTestCase, fetchTestCaseExecutions } from '../api/testCases'
 import { showActionError } from '../utils/actionFeedback'
 import { createTestRunExecution } from '../utils/useTestRunExecution'
@@ -73,8 +74,9 @@ import RichTextPasteEditor from './RichTextPasteEditor.vue'
 import TestRunHistorySource from './TestRunHistorySource.vue'
 
 const emit = defineEmits(['saved'])
-const state = createTestRunExecution({ fetchRun: fetchTestRun, fetchCase: fetchTestCase, fetchHistory: fetchTestCaseExecutions, saveCase: updateTestRunCase }, { onSaved: () => emit('saved') })
-const { visible, loading, saving, run, total, currentIndex, current, testCase, history, error, savedCount, skippedCount, complete, form, retry, skip, close } = state
+const state = createTestRunExecution({ fetchRun: fetchTestRun, fetchCase: fetchTestCase, fetchHistory: fetchTestCaseExecutions, saveCase: updateTestRunCase, startSession: startTestRunExecutionSession, finishSession: finishTestRunExecutionSession }, { onSaved: () => emit('saved') })
+const { visible, loading, saving, finishing, finishError, run, total, currentIndex, current, testCase, history, error, savedCount, skippedCount, complete, form, retry, close } = state
+const busy = computed(() => saving.value || finishing.value)
 const body = ref(null)
 const resultOptions = [{ label: '通过', value: 'passed' }, { label: '失败', value: 'failed' }, { label: '阻塞', value: 'blocked' }, { label: '忽略', value: 'ignored' }]
 function resultLabel(result) { return resultOptions.find(option => option.value === result)?.label || '-' }
@@ -82,7 +84,8 @@ function historyTitle(item) { return `${new Date(item.execute_time).toLocaleStri
 async function saveCurrent() {
   try { await state.save() } catch (error) { showActionError(error, '执行结果保存失败，已保留当前填写内容') }
 }
-function beforeClose(done) { if (close()) done() }
+async function skipCurrent() { await state.skip() }
+async function beforeClose(done) { if (await close()) done() }
 watch(currentIndex, async () => { await nextTick(); if (body.value) body.value.scrollTop = 0 })
 onBeforeUnmount(state.dispose)
 defineExpose({ open: state.open })

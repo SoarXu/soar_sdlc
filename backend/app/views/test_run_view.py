@@ -63,6 +63,14 @@ class TestRunLifecycleEventRead(BaseModel):
     result_summary: dict[str, int] | None = None
 
 
+class TestRunExecutionSessionRead(BaseModel):
+    id: int
+    test_run_id: int
+    case_ids: list[int]
+    result_summary: dict[str, int]
+    ended: bool
+
+
 class TestRunRead(TestRunBase):
     model_config = ConfigDict(from_attributes=True)
 
@@ -83,6 +91,7 @@ class SelectTestCasesRequest(BaseModel):
 
 
 class TestRunCaseUpdate(BaseModel):
+    execution_session_id: int | None = Field(default=None, gt=0)
     tester_id: int | None = None
     result: Literal["not_run", "passed", "failed", "blocked", "ignored"] | None = None
     execute_time: datetime | None = None

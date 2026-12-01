@@ -22,6 +22,8 @@ from app.services.test_run_service import (
     update_test_run_case,
     complete_test_run,
     reopen_test_run,
+    start_test_run_execution_session,
+    finish_test_run_execution_session,
 )
 from app.views.bug_view import BugFromTestRunCaseRequest, BugRead
 from app.views.test_run_view import (
@@ -33,6 +35,7 @@ from app.views.test_run_view import (
     TestRunRead,
     TestRunUpdate,
     TestRunCompleteRequest,
+    TestRunExecutionSessionRead,
 )
 
 
@@ -119,6 +122,26 @@ def select_cases(
     test_run = _get_test_run(db, test_run_id)
     ensure_test_case_manage_permission(db, test_run.project_id, current_user)
     return select_test_cases(db, test_run_id, payload)
+
+
+@router.post("/test-runs/{test_run_id}/execution-sessions", response_model=TestRunExecutionSessionRead)
+def start_execution_session(
+    test_run_id: int, db: Session = Depends(get_db),
+    current_user: User | None = Depends(get_optional_current_user),
+):
+    test_run = _get_test_run(db, test_run_id)
+    ensure_test_case_execute_permission(db, test_run.project_id, current_user)
+    return start_test_run_execution_session(db, test_run_id, current_user.id)
+
+
+@router.post("/test-runs/{test_run_id}/execution-sessions/{session_id}/finish", response_model=TestRunExecutionSessionRead)
+def finish_execution_session(
+    test_run_id: int, session_id: int, db: Session = Depends(get_db),
+    current_user: User | None = Depends(get_optional_current_user),
+):
+    test_run = _get_test_run(db, test_run_id)
+    ensure_test_case_execute_permission(db, test_run.project_id, current_user)
+    return finish_test_run_execution_session(db, test_run_id, session_id, current_user.id)
 
 
 @router.patch("/test-run-cases/{run_case_id}", response_model=TestRunCaseRead)

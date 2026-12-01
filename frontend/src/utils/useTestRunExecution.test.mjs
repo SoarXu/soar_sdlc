@@ -13,6 +13,8 @@ const selected = [
 let failSave = false, failLoad = false, saved = 0
 const writes = []
 const api = {
+  startSession: async () => ({ data: { id: 901, case_ids: selected.map(item => item.id).sort((a, b) => a - b) } }),
+  finishSession: async () => ({ data: {} }),
   fetchRun: async id => ({ data: { id, project_id: 19418, name: 'Regression', cases: selected } }),
   fetchCase: async id => {
     if (failLoad && id === 2) throw new Error('load failed')
@@ -78,11 +80,11 @@ await guarded.open({ id: 952 })
 const pendingSave = guarded.save()
 assert.equal(guarded.saving.value, true)
 await guarded.save()
-assert.equal(guarded.close(), false, 'cannot close while saving')
+assert.equal(await guarded.close(), false, 'cannot close while saving')
 saveGate.resolve()
 await pendingSave
 assert.equal(guarded.savedCount.value, 1, 'double-click does not submit or advance twice')
-assert.equal(guarded.close(), true)
+assert.equal(await guarded.close(), true)
 assert.equal(guarded.visible.value, false)
 
 const gate = deferred()
@@ -95,7 +97,7 @@ assert.equal(stale.run.value.id, 2)
 assert.equal(stale.total.value, 0)
 assert.equal(stale.testCase.value, null)
 
-const unavailable = createTestRunExecution({ ...api, fetchRun: async () => ({ data: { id: 952, cases: [{ id: 10, test_case_id: 1, test_case_available: false }] } }) })
+const unavailable = createTestRunExecution({ ...api, startSession: async () => ({ data: { id: 902, case_ids: [10] } }), fetchRun: async () => ({ data: { id: 952, cases: [{ id: 10, test_case_id: 1, test_case_available: false }] } }) })
 await unavailable.open({ id: 952 })
 assert.ok(unavailable.error.value)
 await unavailable.skip()
@@ -108,7 +110,7 @@ await finished.open({ id: 952, status: 'running' })
 assert.match(finished.error.value, /已完成/)
 assert.equal(finished.testCase.value, null, 'a stale execute button cannot bypass explicit reopening')
 assert.equal(finished.total.value, 0)
-state.close()
+await state.close()
 await state.open({ id: 952 })
 assert.equal(state.currentIndex.value, 0, 'every new session starts from the first case')
 assert.equal(state.complete.value, false)

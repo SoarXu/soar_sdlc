@@ -224,3 +224,80 @@ def test_completion_includes_cases_added_after_its_permission_snapshot(client):
         assert error.value.detail["code"] == "TEST_RUN_INCOMPLETE"
         db.rollback()
     assert _detail(client, run)["status"] == "running"
+
+
+def _start_round(client, run):
+    return _post(client, f"test-runs/{run['id']}/execution-sessions", {})
+
+
+def _round_execute(client, item, session, result="passed"):
+    return client.patch(f"/api/v1/test-run-cases/{item['id']}", json={
+        "steps_result_json": [{"result": result}], "execution_session_id": session["id"],
+    })
+
+
+def test_execution_round_counts_only_current_round_and_preserves_previous_results(client):
+    run, _, selected = _setup(client, 3)
+    for item in selected:
+        _execute(client, item)
+    session = _start_round(client, run)
+    assert session["result_summary"]["not_run"] == 3
+    assert _round_execute(client, selected[0], session).status_code == 200
+    ended = _post(client, f"test-runs/{run['id']}/execution-sessions/{session['id']}/finish", {})
+    assert ended["result_summary"] == {"total": 3, "passed": 1, "failed": 0, "blocked": 0, "ignored": 0, "not_run": 2}
+    detail = _detail(client, run)
+    assert detail["status"] == "running"
+    assert detail["result_summary"]["passed"] == 3, "ending a round must not reset historical case results"
+    events = [e for e in detail["lifecycle_history"] if e["action"] == "execution"]
+    assert len(events) == 1 and events[0]["result_summary"] == ended["result_summary"]
+    _post(client, f"test-runs/{run['id']}/execution-sessions/{session['id']}/finish", {})
+    assert len([e for e in _detail(client, run)["lifecycle_history"] if e["action"] == "execution"]) == 1
+    assert _round_execute(client, selected[1], session).status_code == 409
+
+
+def test_execution_round_repeated_running_rounds_have_independent_summaries(client):
+    run, _, selected = _setup(client, 3)
+    first = _start_round(client, run)
+    for item, result in zip(selected, ["passed", "failed", "ignored"]):
+        response = _round_execute(client, item, first, result)
+        assert response.status_code == 200, response.text
+    _post(client, f"test-runs/{run['id']}/execution-sessions/{first['id']}/finish", {})
+    second = _start_round(client, run)
+    assert _round_execute(client, selected[0], second).status_code == 200
+    _post(client, f"test-runs/{run['id']}/execution-sessions/{second['id']}/finish", {})
+    events = [e for e in _detail(client, run)["lifecycle_history"] if e["action"] == "execution"]
+    assert len(events) == 2
+    assert events[0]["result_summary"]["not_run"] == 2
+    assert events[1]["result_summary"]["ignored"] == 1
+    assert events[1]["result_summary"]["failed"] == 1
+    assert events[0]["actor_name"]
+
+
+def test_execution_round_rejects_wrong_run_and_keeps_snapshot_when_cases_are_added(client):
+    run, _, selected = _setup(client, 1)
+    other_run, _, other_selected = _setup(client, 1)
+    session = _start_round(client, run)
+    assert _round_execute(client, other_selected[0], session).status_code == 409
+    case = _post(client, "test-cases", {"project_id": run["project_id"], "title": "Added mid-round"})
+    added = _post(client, f"test-runs/{run['id']}/cases", {"test_case_ids": [case["id"]]})
+    added_item = next(item for item in added if item["test_case_id"] == case["id"])
+    assert _round_execute(client, added_item, session).status_code == 409
+    assert _round_execute(client, selected[0], session, "blocked").status_code == 200
+    ended = _post(client, f"test-runs/{run['id']}/execution-sessions/{session['id']}/finish", {})
+    assert ended["result_summary"]["total"] == 1
+    assert ended["result_summary"]["blocked"] == 1
+    assert client.post(f"/api/v1/test-runs/{other_run['id']}/execution-sessions/{session['id']}/finish", json={}).status_code == 409
+
+
+def test_execution_round_no_saved_cases_counts_all_not_run_and_enforces_permissions(client):
+    run, _, _ = _setup(client, 2)
+    with SessionLocal() as db:
+        actor = db.query(User).filter(User.username == "bob").one()
+        token = create_access_token(actor.username)
+    url = f"/api/v1/test-runs/{run['id']}/execution-sessions"
+    assert client.post(url, json={}, headers={"X-Test-No-Auth": "1"}).status_code == 401
+    assert client.post(url, json={}, headers={"Authorization": f"Bearer {token}"}).status_code == 403
+    session = _start_round(client, run)
+    ended = _post(client, f"test-runs/{run['id']}/execution-sessions/{session['id']}/finish", {})
+    assert ended["result_summary"]["not_run"] == 2
+    assert _detail(client, run)["status"] == "planning"

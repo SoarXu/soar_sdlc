@@ -27,6 +27,7 @@ from app.services.test_case_execution_service import sync_latest_execution
 from app.views.test_run_view import (
     SelectTestCasesRequest, TestRunCaseUpdate, TestRunCreate, TestRunDetailRead,
     TestRunSelectedCaseRead, TestRunUpdate, TestRunCompleteRequest, TestRunLifecycleEventRead,
+    TestRunExecutionSessionRead,
 )
 
 
@@ -71,7 +72,7 @@ def get_test_run_detail(db: Session, test_run_id: int, actor) -> TestRunDetailRe
     }) for record, case in rows]
     events = db.query(AuditLog, User).outerjoin(User, User.id == AuditLog.actor_id).filter(
         AuditLog.object_type == "test_run", AuditLog.object_id == test_run.id,
-        AuditLog.action.in_(("start", "complete", "reopen")),
+        AuditLog.action.in_(("start", "complete", "reopen", "execution")),
     ).order_by(AuditLog.id.desc()).all()
     return TestRunDetailRead.model_validate(test_run).model_copy(update={
         "can_manage": can_manage_test_case(db, test_run.project_id, actor),
@@ -235,10 +236,18 @@ def update_test_run_case(db: Session, run_case_id: int, payload: TestRunCaseUpda
     run_case = db.query(TestRunCase).filter(TestRunCase.id == run_case_id).with_for_update().populate_existing().one()
     data = payload.model_dump(exclude_unset=True)
     steps_result = data.pop("steps_result_json", None)
+    execution_session_id = data.pop("execution_session_id", None)
     if steps_result is not None:
         data["result"] = calculate_execution_result(steps_result)
         data["remark"] = "\n".join(str(row.get("actual") or "") for row in steps_result if row.get("actual"))
     is_execution = data.get("result") in {"passed", "failed", "blocked", "ignored"}
+    execution_session = None
+    if execution_session_id is not None:
+        execution_session = _execution_session(db, test_run.id, execution_session_id, actor_id)
+        if execution_session.after_data["ended"] or run_case.id not in execution_session.after_data["case_ids"]:
+            raise HTTPException(status_code=409, detail="本轮执行已结束或用例不在本轮范围内")
+        if not is_execution:
+            raise HTTPException(status_code=422, detail="本轮执行必须提交有效的执行结果")
     test_case = None
     if is_execution:
         test_case = db.query(TestCase).filter(TestCase.id == run_case.test_case_id, TestCase.deleted == 0).with_for_update().populate_existing().first()
@@ -265,9 +274,75 @@ def update_test_run_case(db: Session, run_case_id: int, payload: TestRunCaseUpda
             ),
         ))
         sync_latest_execution(db, test_case)
+        if execution_session is not None:
+            snapshot = dict(execution_session.after_data)
+            results = {**snapshot["results"], str(run_case.id): run_case.result}
+            execution_session.after_data = {
+                **snapshot, "results": results,
+                "result_summary": _execution_round_summary(snapshot["case_ids"], results),
+            }
     db.commit()
     db.refresh(run_case)
     return run_case
+
+
+def _execution_round_summary(case_ids, results) -> dict[str, int]:
+    summary = {key: 0 for key in ("total", "passed", "failed", "blocked", "ignored", "not_run")}
+    summary["total"] = len(case_ids)
+    for case_id in case_ids:
+        summary[results.get(str(case_id), "not_run")] += 1
+    return summary
+
+
+def _execution_session(db, test_run_id, session_id, actor_id):
+    session = db.query(AuditLog).filter(
+        AuditLog.id == session_id, AuditLog.object_type == "test_run",
+        AuditLog.object_id == test_run_id, AuditLog.action == "execution_session",
+    ).with_for_update().populate_existing().first()
+    if session is None:
+        raise HTTPException(status_code=409, detail="执行轮次不属于当前测试单")
+    if session.actor_id != actor_id:
+        raise HTTPException(status_code=403, detail="只能操作本人发起的执行轮次")
+    return session
+
+
+def _execution_session_read(session) -> TestRunExecutionSessionRead:
+    return TestRunExecutionSessionRead(
+        id=session.id, test_run_id=session.object_id,
+        case_ids=session.after_data["case_ids"],
+        result_summary=session.after_data["result_summary"], ended=session.after_data["ended"],
+    )
+
+
+def start_test_run_execution_session(db: Session, test_run_id: int, actor_id: int):
+    test_run = _locked_mutable_test_run(db, test_run_id)
+    case_ids = [row.id for row in db.query(TestRunCase).filter(
+        TestRunCase.test_run_id == test_run.id,
+    ).order_by(TestRunCase.id).with_for_update().all()]
+    if not case_ids:
+        raise HTTPException(status_code=409, detail="测试单尚未选择用例")
+    session = AuditLog(actor_id=actor_id, action="execution_session", object_type="test_run",
+                       object_id=test_run.id, after_data={
+                           "case_ids": case_ids, "results": {}, "ended": False,
+                           "result_summary": _execution_round_summary(case_ids, {}),
+                       })
+    db.add(session)
+    db.commit()
+    db.refresh(session)
+    return _execution_session_read(session)
+
+
+def finish_test_run_execution_session(db: Session, test_run_id: int, session_id: int, actor_id: int):
+    # Finishing a round records a snapshot; it does not change the run's lifecycle.
+    _lock_stable_test_run(db, test_run_id)
+    session = _execution_session(db, test_run_id, session_id, actor_id)
+    if not session.after_data["ended"]:
+        db.add(AuditLog(actor_id=actor_id, action="execution", object_type="test_run",
+                        object_id=test_run_id, after_data={"result_summary": session.after_data["result_summary"]}))
+        session.after_data = {**session.after_data, "ended": True}
+        db.commit()
+        db.refresh(session)
+    return _execution_session_read(session)
 
 
 def list_test_run_cases(db: Session) -> list[TestRunCase]:

@@ -16,6 +16,8 @@ class TestRun(Base):
     test_owner_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     start_date: Mapped[date | None] = mapped_column(Date, nullable=True)
     end_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    actual_started_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    actual_completed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     status: Mapped[str] = mapped_column(String(32), default="planning")
     lifecycle_phase: Mapped[str] = mapped_column(String(32), default="development")
     remark: Mapped[str | None] = mapped_column(Text, nullable=True)

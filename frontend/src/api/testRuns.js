@@ -16,6 +16,14 @@ export function updateTestRun(id, payload) {
   return http.patch(`/test-runs/${id}`, payload)
 }
 
+export function completeTestRun(id, payload) {
+  return http.post(`/test-runs/${id}/complete`, payload)
+}
+
+export function reopenTestRun(id) {
+  return http.post(`/test-runs/${id}/reopen`)
+}
+
 export function deleteTestRun(id) {
   return http.delete(`/test-runs/${id}`)
 }

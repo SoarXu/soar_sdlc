@@ -12,6 +12,7 @@ from app.services.test_case_import_service import (
     parse_import_options,
 )
 from app.services.project_permission_service import (
+    can_manage_test_case,
     ensure_test_case_execute_permission,
     ensure_test_case_manage_permission,
     ensure_project_view_permission,
@@ -113,6 +114,7 @@ async def commit_test_case_import_file(
 def get_test_case_detail(test_case_id: int, db: Session = Depends(get_db), current_user: User | None = Depends(get_optional_current_user)):
     test_case = get_test_case(db, test_case_id)
     ensure_project_view_permission(db, test_case.project_id, current_user)
+    test_case.can_manage = can_manage_test_case(db, test_case.project_id, current_user)
     return test_case
 
 

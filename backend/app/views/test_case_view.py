@@ -48,6 +48,7 @@ class TestCaseRead(TestCaseBase):
 
     test_scopes: list[str] = Field(default_factory=list)
     id: int
+    can_manage: bool = False
     creator_id: int | None = None
     updater_id: int | None = None
     create_time: datetime | None = None
@@ -65,6 +66,7 @@ class TestCaseExecutionCreate(BaseModel):
 
 
 class BugFromTestCaseRequest(BaseModel):
+    execution_id: int | None = Field(default=None, gt=0)
     title: str
     bug_type: str | None = None
     severity: str = "3"

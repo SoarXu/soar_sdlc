@@ -66,6 +66,7 @@ class BugUpdate(BaseModel):
 
 
 class BugFromTestRunCaseRequest(BaseModel):
+    execution_id: int | None = Field(default=None, gt=0)
     title: str
     bug_type: str | None = None
     severity: str = "3"

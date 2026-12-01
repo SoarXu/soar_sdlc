@@ -9,6 +9,7 @@ from app.models.project import Project
 from app.models.requirement import Requirement
 from app.models.task import Task
 from app.models.test_case import TestCase
+from app.models.test_case_execution import TestCaseExecutionLog
 from app.models.test_run import TestRun, TestRunCase
 from app.services.current_handler_service import ensure_work_item_action
 from app.services.business_component_service import (
@@ -35,6 +36,9 @@ from app.services.work_item_iteration_history_service import list_iteration_hist
 from app.services.workflow_state_service import initial_work_item_workflow_values
 from app.services.workflow_state_query_service import is_terminal_state
 from app.views.bug_view import BugCreate, BugFromTestRunCaseRequest, BugUpdate
+from app.core.test_case_bug import build_actual_result, build_expected_result, build_reproduce_steps
+from app.core.test_case_execution import test_run_execution_steps
+from app.services.test_run_service import _lock_stable_test_run
 
 
 def list_bugs(db: Session, actor) -> list[Bug]:
@@ -113,12 +117,8 @@ def create_bug_from_test_run_case(
     run_case = db.query(TestRunCase).filter(TestRunCase.id == run_case_id).first()
     if not run_case:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Test run case not found")
-    if run_case.result != "failed":
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Only failed test results can create bugs")
-
-    test_case = db.query(TestCase).filter(TestCase.id == run_case.test_case_id).first()
-    test_run = db.query(TestRun).filter(TestRun.id == run_case.test_run_id).first()
-    if not test_case or not test_run:
+    test_case = db.query(TestCase).filter(TestCase.id == run_case.test_case_id, TestCase.deleted == 0).first()
+    if not test_case:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Test context not found")
 
     requirement = (
@@ -126,6 +126,33 @@ def create_bug_from_test_run_case(
         if test_case.requirement_id
         else None
     )
+    source_iteration_id = requirement.iteration_id if requirement else test_case.iteration_id
+    context = (test_case.project_id, test_case.requirement_id, test_case.iteration_id)
+    test_run, _ = _lock_stable_test_run(db, run_case.test_run_id, target_iteration_id=source_iteration_id)
+    run_case = db.query(TestRunCase).filter(TestRunCase.id == run_case_id).with_for_update().populate_existing().one()
+    test_case = db.query(TestCase).filter(TestCase.id == run_case.test_case_id, TestCase.deleted == 0).with_for_update().populate_existing().first()
+    if not test_case:
+        raise HTTPException(status_code=404, detail="Test case not found")
+    if test_case.project_id != test_run.project_id:
+        raise HTTPException(status_code=400, detail="Test case project does not match test run")
+    if context != (test_case.project_id, test_case.requirement_id, test_case.iteration_id):
+        raise HTTPException(status_code=409, detail="用例归属已变更，请刷新后重新提交 Bug")
+    if run_case.result not in {"failed", "blocked"}:
+        raise HTTPException(status_code=400, detail="仅失败或阻塞的用例可以提交 Bug")
+    execution = db.query(TestCaseExecutionLog).filter(
+        TestCaseExecutionLog.test_run_case_id == run_case.id,
+        TestCaseExecutionLog.test_run_id == test_run.id,
+        TestCaseExecutionLog.test_case_id == test_case.id,
+    ).order_by(TestCaseExecutionLog.id.desc()).with_for_update().populate_existing().first()
+    if payload.execution_id is not None and (execution is None or execution.id != payload.execution_id):
+        raise HTTPException(status_code=409, detail="执行记录已更新，请重新打开提交窗口")
+    if execution and execution.result != run_case.result:
+        raise HTTPException(status_code=409, detail="执行记录已更新，请重新打开提交窗口")
+    if execution is None:
+        # Compatibility for legacy associations with no imported execution log.
+        execution = TestCaseExecutionLog(result=run_case.result, steps_result_json=test_run_execution_steps(
+            test_case.steps_content, test_case.steps_json, test_case.expected_result, run_case.result, run_case.remark,
+        ))
     iteration_id = resolve_work_item_iteration(
         db,
         test_run.project_id,
@@ -152,13 +179,14 @@ def create_bug_from_test_run_case(
         test_case_id=test_case.id,
         test_run_id=test_run.id,
         title=payload.title,
+        bug_type=payload.bug_type,
         severity=payload.severity,
         priority=payload.priority,
         owner_id=owner_id,
         proposer=payload.proposer or user_display_name(db, run_case.tester_id),
-        reproduce_steps=payload.reproduce_steps,
-        expected_result=payload.expected_result or test_case.expected_result,
-        actual_result=payload.actual_result,
+        reproduce_steps=payload.reproduce_steps or build_reproduce_steps(test_case, execution),
+        expected_result=payload.expected_result or build_expected_result(test_case, execution),
+        actual_result=payload.actual_result or build_actual_result(execution),
         **workflow_values,
         lifecycle_phase=test_case.lifecycle_phase,
         creator_id=actor_id,

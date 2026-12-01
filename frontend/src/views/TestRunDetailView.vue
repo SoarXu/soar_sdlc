@@ -5,6 +5,7 @@
       <el-tag v-if="testRun" effect="plain">#{{ testRun.id }}</el-tag>
       <h1>{{ testRun?.name || '测试单详情' }}</h1>
       <router-link v-if="testRun" class="detail-link" :to="{ name: 'project-detail', params: { id: testRun.project_id }, query: { tab: 'tests', test_tab: 'runs' } }">进入项目</router-link>
+      <TestRunLifecycleActions v-if="testRun?.can_manage && !loading && !errorMessage" :run="testRun" :link="false" @changed="loadData" @execute="runExecutionDialog.open($event)" />
     </div>
 
     <el-card v-if="loading" shadow="never" class="detail-panel"><el-skeleton :rows="8" animated /></el-card>
@@ -21,14 +22,15 @@
           <el-descriptions-item label="关联迭代">{{ testRun.iteration_name || '-' }}</el-descriptions-item>
           <el-descriptions-item label="测试负责人">{{ testRun.test_owner_name || '-' }}</el-descriptions-item>
           <el-descriptions-item label="状态"><el-tag effect="plain">{{ runStatusLabel(testRun.status) }}</el-tag></el-descriptions-item>
-          <el-descriptions-item label="开始日期">{{ testRun.start_date || '-' }}</el-descriptions-item>
-          <el-descriptions-item label="结束日期">{{ testRun.end_date || '-' }}</el-descriptions-item>
+          <el-descriptions-item label="实际开始时间">{{ formatDateTime(testRun.actual_started_at) }}</el-descriptions-item>
+          <el-descriptions-item label="实际完成时间">{{ formatDateTime(testRun.actual_completed_at) }}</el-descriptions-item>
           <el-descriptions-item label="备注" :span="3"><span class="run-remark">{{ testRun.remark || '-' }}</span></el-descriptions-item>
         </el-descriptions>
       </el-card>
 
       <el-card shadow="never" class="detail-panel">
         <template #header><div class="run-case-header"><span>已选用例</span><el-tag effect="plain">{{ testRun.cases.length }} 条</el-tag></div></template>
+        <p>{{ runSummaryText(testRun.result_summary) }}</p>
         <div class="list-filter-bar run-case-filters">
           <el-input v-model="keyword" clearable placeholder="搜索用例编号或标题" />
           <el-select v-model="resultFilter" clearable placeholder="执行结果">
@@ -48,11 +50,28 @@
           <el-table-column label="执行结果" width="110"><template #default="{ row }"><el-tag :type="resultTagType(row.result)" effect="plain">{{ runResultLabel(row.result) }}</el-tag></template></el-table-column>
           <el-table-column label="执行时间" width="175"><template #default="{ row }">{{ formatDateTime(row.execute_time) }}</template></el-table-column>
           <el-table-column prop="remark" label="执行备注" min-width="180" show-overflow-tooltip />
+          <el-table-column v-if="testRun.can_manage" label="操作" width="100" fixed="right">
+            <template #default="{ row }"><el-button v-if="row.test_case_available && canCreateExecutionBug(row.result)" link type="warning" @click="openCaseBug(row)">提 Bug</el-button></template>
+          </el-table-column>
           <template #empty><el-empty :description="testRun.cases.length ? '没有匹配的测试用例' : '此测试单尚未选择用例'" /></template>
         </el-table>
         <div class="table-pagination"><el-pagination v-model:current-page="page" v-model:page-size="pageSize" :page-sizes="pageSizes" :total="total" layout="total, sizes, prev, pager, next, jumper" /></div>
       </el-card>
+
+      <el-card shadow="never" class="detail-panel">
+        <template #header>状态流转记录</template>
+        <el-timeline v-if="testRun.lifecycle_history?.length">
+          <el-timeline-item v-for="event in testRun.lifecycle_history" :key="event.id" :timestamp="formatDateTime(event.create_time)" placement="top">
+            <strong>{{ lifecycleActionLabels[event.action] || event.action }}</strong> · {{ event.actor_name || '用户不可用' }}
+            <p v-if="event.result_summary">{{ runSummaryText(event.result_summary) }}</p>
+            <p v-if="event.reason" class="run-remark">完成原因：{{ event.reason }}</p>
+          </el-timeline-item>
+        </el-timeline>
+        <el-empty v-else description="暂无状态流转记录" :image-size="60" />
+      </el-card>
     </template>
+    <TestRunExecutionDialog ref="runExecutionDialog" @saved="loadData" />
+    <TestCaseBugDialog ref="caseBugDialog" />
   </section>
 </template>
 
@@ -60,12 +79,20 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { fetchTestRun } from '../api/testRuns'
+import TestRunLifecycleActions from '../components/TestRunLifecycleActions.vue'
+import TestRunExecutionDialog from '../components/TestRunExecutionDialog.vue'
+import TestCaseBugDialog from '../components/TestCaseBugDialog.vue'
+import { canCreateExecutionBug } from '../utils/useTestCaseBug'
+import { runSummaryText } from '../utils/testRunLifecycle'
 import { usePagination } from '../utils/usePagination'
 import { filterRunCases, runCaseDetailRoute, runResultLabel, runStatusLabel, testRunBackRoute } from '../utils/testRunDetail'
 
 const route = useRoute()
 const router = useRouter()
 const testRun = ref(null)
+const runExecutionDialog = ref(null)
+const caseBugDialog = ref(null)
+const lifecycleActionLabels = { start: '开始执行', complete: '完成测试单', reopen: '重新执行' }
 const loading = ref(false)
 const errorMessage = ref('')
 const keyword = ref('')
@@ -105,6 +132,10 @@ async function loadData() {
 }
 
 function goBack() { router.push(testRunBackRoute(route.query, testRun.value?.project_id || Number(route.query.projectId))) }
+function openCaseBug(row) {
+  if (!testRun.value?.can_manage || !row.test_case_available || !canCreateExecutionBug(row.result)) return
+  caseBugDialog.value.open({ id: row.test_case_id }, { runId: testRun.value.id, runCaseId: row.id, projectId: testRun.value.project_id })
+}
 function formatDateTime(value) { return value ? new Date(value).toLocaleString('zh-CN', { hour12: false }) : '-' }
 function resultTagType(value) { return ({ passed: 'success', failed: 'danger', blocked: 'warning' })[value] || 'info' }
 
@@ -113,6 +144,7 @@ onBeforeUnmount(() => { loadRequest += 1 })
 </script>
 
 <style scoped>
+.detail-titlebar :deep(.test-run-lifecycle-actions) { flex-shrink: 0; gap: 10px; margin: 0; }
 .run-case-header { display: flex; align-items: center; gap: 12px; }
 .run-case-filters { margin-bottom: 16px; }
 .run-case-filters .el-input { max-width: 360px; }

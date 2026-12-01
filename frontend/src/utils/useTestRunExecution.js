@@ -71,6 +71,10 @@ export function createTestRunExecution(api, { onSaved = () => {}, now = localExe
       const { data } = await api.fetchRun(selectedRun.id)
       if (session !== generation) return
       run.value = data
+      if (data.status === 'finished') {
+        error.value = '测试单已完成，请先点击“重新执行”'
+        return
+      }
       queue.value = [...data.cases].sort((a, b) => a.id - b.id)
       await loadCurrent(session)
     } catch {

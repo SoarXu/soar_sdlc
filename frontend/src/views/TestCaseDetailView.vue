@@ -5,6 +5,7 @@
       <el-tag effect="plain">#{{ testCase.id }}</el-tag>
       <h1>{{ testCase.title || '测试用例详情' }}</h1>
       <router-link v-if="testCase.project_id" class="detail-link" :to="`/projects/${testCase.project_id}?tab=tests`">进入项目</router-link>
+      <el-button v-if="!editing && !loading && testCase.id === testCaseId && canCreateCaseBug" type="primary" @click="caseBugDialog.open(testCase)">提 Bug</el-button>
       <el-button v-if="!editing" type="primary" @click="startEdit">编辑</el-button>
       <template v-else>
         <el-button @click="cancelEdit">取消</el-button>
@@ -105,6 +106,7 @@
         </div>
       </div>
     </el-card>
+    <TestCaseBugDialog ref="caseBugDialog" />
   </section>
 </template>
 
@@ -120,6 +122,8 @@ import { fetchUsers } from '../api/users'
 import LinkedTaskCreateButton from '../components/LinkedTaskCreateButton.vue'
 import RichTextPasteEditor from '../components/RichTextPasteEditor.vue'
 import TestRunHistorySource from '../components/TestRunHistorySource.vue'
+import TestCaseBugDialog from '../components/TestCaseBugDialog.vue'
+import { canCreateExecutionBug } from '../utils/useTestCaseBug'
 import { labelById, userLabel } from '../utils/referenceLabels'
 import { testRunFromCaseRoute } from '../utils/testRunDetail'
 import { projectMemberUsers } from '../utils/testRunSelection'
@@ -132,11 +136,14 @@ const loading = ref(false)
 const saving = ref(false)
 const editing = ref(false)
 const testCase = ref({})
+const caseBugDialog = ref(null)
 const executions = ref([])
 const projects = ref([])
 const requirements = ref([])
 const users = ref([])
 const projectMembersById = ref({})
+const canCreateCaseBug = computed(() => canCreateExecutionBug(testCase.value.last_execute_result)
+  && testCase.value.can_manage)
 const displayedStepsContent = computed(() => displayedTestCaseSteps(testCase.value))
 const linkedRequirement = computed(() => requirements.value.find((item) => item.id === testCase.value.requirement_id))
 const caseForm = reactive({ project_id: null, requirement_id: null, title: '', case_type: 'functional', test_scope: 'functional_test', test_scopes: ['functional_test'], default_tester_id: null, precondition: '', steps_content: '', expected_result: '' })

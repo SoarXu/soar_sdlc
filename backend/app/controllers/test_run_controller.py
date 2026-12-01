@@ -20,6 +20,8 @@ from app.services.test_run_service import (
     select_test_cases,
     update_test_run,
     update_test_run_case,
+    complete_test_run,
+    reopen_test_run,
 )
 from app.views.bug_view import BugFromTestRunCaseRequest, BugRead
 from app.views.test_run_view import (
@@ -30,6 +32,7 @@ from app.views.test_run_view import (
     TestRunDetailRead,
     TestRunRead,
     TestRunUpdate,
+    TestRunCompleteRequest,
 )
 
 
@@ -86,6 +89,26 @@ def remove_test_run(
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
+@router.post("/test-runs/{test_run_id}/complete", response_model=TestRunRead)
+def complete_run(
+    test_run_id: int, payload: TestRunCompleteRequest,
+    db: Session = Depends(get_db), current_user: User | None = Depends(get_optional_current_user),
+):
+    test_run = _get_test_run(db, test_run_id)
+    ensure_test_case_manage_permission(db, test_run.project_id, current_user)
+    return complete_test_run(db, test_run_id, payload, current_user.id)
+
+
+@router.post("/test-runs/{test_run_id}/reopen", response_model=TestRunRead)
+def reopen_run(
+    test_run_id: int,
+    db: Session = Depends(get_db), current_user: User | None = Depends(get_optional_current_user),
+):
+    test_run = _get_test_run(db, test_run_id)
+    ensure_test_case_manage_permission(db, test_run.project_id, current_user)
+    return reopen_test_run(db, test_run_id, current_user.id)
+
+
 @router.post("/test-runs/{test_run_id}/cases", response_model=list[TestRunCaseRead])
 def select_cases(
     test_run_id: int,
@@ -109,7 +132,7 @@ def patch_test_run_case(
     ensure_test_case_execute_permission(db, test_run.project_id, current_user)
     if current_user and payload.tester_id is None:
         payload.tester_id = current_user.id
-    return update_test_run_case(db, run_case_id, payload)
+    return update_test_run_case(db, run_case_id, payload, actor_id=current_user.id if current_user else None)
 
 
 @router.get("/test-run-cases", response_model=list[TestRunCaseRead])

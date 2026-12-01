@@ -1003,5 +1003,13 @@ def ensure_runtime_schema(engine: Engine) -> None:
                 connection.execute(text("CREATE INDEX ix_test_case_execution_log_case_time ON test_case_execution_log (test_case_id, execute_time, id)"))
             backfill_test_run_execution_history(connection)
 
+    if "test_runs" in inspect(engine).get_table_names():
+        from app.db.test_run_actual_times import backfill_test_run_actual_times
+
+        for name in ("actual_started_at", "actual_completed_at"):
+            _ensure_column(engine, "test_runs", name, f"ALTER TABLE test_runs ADD COLUMN {name} DATETIME NULL")
+        with engine.begin() as connection:
+            backfill_test_run_actual_times(connection)
+
     for relationship in WORKFLOW_FOREIGN_KEYS:
         _ensure_foreign_key(engine, *relationship)

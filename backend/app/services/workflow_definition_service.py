@@ -318,7 +318,13 @@ def _normalize_legacy_transition_role_references(
     db: Session,
     transition: WorkflowTransitionSave,
 ) -> None:
-    identities, role_ids = _template_role_values(db, transition.allowed_roles)
+    # Open designers can still submit this retired identity after a data migration.
+    # Preserve the intended project-member permission instead of rejecting the graph.
+    allowed_roles = [
+        "project_member" if name == "reporter" else name
+        for name in _csv(transition.allowed_roles).split(",")
+    ]
+    identities, role_ids = _template_role_values(db, allowed_roles)
     transition.allowed_roles = ",".join(identities)
     if role_ids:
         transition.allowed_role_ids = list(dict.fromkeys([*transition.allowed_role_ids, *role_ids]))

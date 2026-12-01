@@ -11,6 +11,7 @@ server-*.log
 logs/
 .superpowers/
 .worktrees/
+/release-packages/
 pytest-*.log
 
 node_modules/

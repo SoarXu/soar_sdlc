@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 from app.core.test_case_execution import calculate_execution_result, test_run_execution_steps
 
 from app.models.iteration import Iteration
+from app.models.audit_log import AuditLog
 from app.models.project import Project
 from app.models.test_case import TestCase
 from app.models.test_case_execution import TestCaseExecutionLog
@@ -20,12 +21,12 @@ from app.services.iteration_service import (
     lock_iterations_for_mutation,
 )
 from app.services.project_team_service import default_test_run_owner_id
-from app.services.project_permission_service import ensure_project_view_permission, visible_project_ids
+from app.services.project_permission_service import can_manage_test_case, ensure_project_view_permission, visible_project_ids
 from app.services.task_service import linked_task_summaries
 from app.services.test_case_execution_service import sync_latest_execution
 from app.views.test_run_view import (
     SelectTestCasesRequest, TestRunCaseUpdate, TestRunCreate, TestRunDetailRead,
-    TestRunSelectedCaseRead, TestRunUpdate,
+    TestRunSelectedCaseRead, TestRunUpdate, TestRunCompleteRequest, TestRunLifecycleEventRead,
 )
 
 
@@ -68,11 +69,23 @@ def get_test_run_detail(db: Session, test_run_id: int, actor) -> TestRunDetailRe
         "tester_name": names.get(record.tester_id),
         "test_case_available": case is not None,
     }) for record, case in rows]
+    events = db.query(AuditLog, User).outerjoin(User, User.id == AuditLog.actor_id).filter(
+        AuditLog.object_type == "test_run", AuditLog.object_id == test_run.id,
+        AuditLog.action.in_(("start", "complete", "reopen")),
+    ).order_by(AuditLog.id.desc()).all()
     return TestRunDetailRead.model_validate(test_run).model_copy(update={
+        "can_manage": can_manage_test_case(db, test_run.project_id, actor),
         "project_name": db.query(Project.name).filter(Project.id == test_run.project_id, Project.deleted == 0).scalar(),
         "iteration_name": db.query(Iteration.name).filter(Iteration.id == test_run.iteration_id, Iteration.deleted == 0).scalar() if test_run.iteration_id else None,
         "test_owner_name": names.get(test_run.test_owner_id),
         "cases": cases,
+        "result_summary": _result_summary(rows),
+        "lifecycle_history": [TestRunLifecycleEventRead(**{
+            "id": event.id, "action": event.action, "create_time": event.create_time,
+            "actor_name": (user.full_name or user.username) if user else None,
+            "reason": (event.after_data or {}).get("reason"),
+            "result_summary": (event.after_data or {}).get("result_summary"),
+        }) for event, user in events],
     })
 
 
@@ -101,6 +114,8 @@ def create_test_run(db: Session, payload: TestRunCreate, actor_id: int | None = 
 
 def update_test_run(db: Session, test_run_id: int, payload: TestRunUpdate) -> TestRun:
     data = payload.model_dump(exclude_unset=True)
+    if "status" in data:
+        raise HTTPException(status_code=422, detail="测试单状态不能通过编辑修改")
     target_iteration_id = data.get("iteration_id")
     test_run, locked_iterations = _lock_stable_test_run(
         db,
@@ -115,6 +130,10 @@ def update_test_run(db: Session, test_run_id: int, payload: TestRunUpdate) -> Te
         target_iteration_id=target_iteration_id,
         target_project_id=data.get("project_id", test_run.project_id),
     )
+    if test_run.status == "finished" and (
+        target_iteration_id != test_run.iteration_id or data.get("project_id", test_run.project_id) != test_run.project_id
+    ):
+        _ensure_run_open(test_run)
     target_project_id = data.get("project_id", test_run.project_id)
     target_owner_id = data.get("test_owner_id", test_run.test_owner_id)
     if target_project_id != test_run.project_id or target_owner_id != test_run.test_owner_id:
@@ -210,7 +229,7 @@ def select_test_cases(db: Session, test_run_id: int, payload: SelectTestCasesReq
     return selected
 
 
-def update_test_run_case(db: Session, run_case_id: int, payload: TestRunCaseUpdate) -> TestRunCase:
+def update_test_run_case(db: Session, run_case_id: int, payload: TestRunCaseUpdate, actor_id: int | None = None) -> TestRunCase:
     run_case = _get_test_run_case(db, run_case_id)
     test_run = _locked_mutable_test_run(db, run_case.test_run_id)
     run_case = db.query(TestRunCase).filter(TestRunCase.id == run_case_id).with_for_update().populate_existing().one()
@@ -233,6 +252,11 @@ def update_test_run_case(db: Session, run_case_id: int, payload: TestRunCaseUpda
     for field, value in data.items():
         setattr(run_case, field, value)
     if is_execution:
+        if test_run.status == "planning":
+            _record_lifecycle(db, test_run, "start", "running", actor_id)
+        elif test_run.actual_started_at is None:
+            # Legacy running runs may have no reliable start audit to recover.
+            test_run.actual_started_at = datetime.now().replace(microsecond=0)
         db.add(TestCaseExecutionLog(
             test_case_id=test_case.id, test_run_id=test_run.id, test_run_case_id=run_case.id,
             executor_id=run_case.tester_id, execute_time=run_case.execute_time, result=run_case.result,
@@ -275,7 +299,7 @@ def _get_test_run_case(db: Session, run_case_id: int) -> TestRunCase:
     return run_case
 
 
-def _locked_mutable_test_run(db: Session, test_run_id: int) -> TestRun:
+def _locked_mutable_test_run(db: Session, test_run_id: int, *, allow_finished: bool = False) -> TestRun:
     test_run, locked_iterations = _lock_stable_test_run(db, test_run_id)
     _ensure_locked_test_run_iterations_mutable_and_in_scope(
         db,
@@ -284,6 +308,74 @@ def _locked_mutable_test_run(db: Session, test_run_id: int) -> TestRun:
         target_iteration_id=test_run.iteration_id,
         target_project_id=test_run.project_id,
     )
+    if not allow_finished:
+        _ensure_run_open(test_run)
+    return test_run
+
+
+def _ensure_run_open(test_run: TestRun) -> None:
+    if test_run.status == "finished":
+        raise HTTPException(status_code=409, detail={
+            "code": "TEST_RUN_FINISHED", "message": "测试单已完成，请先重新执行后再调整用例或保存执行结果",
+        })
+
+
+def _result_summary(rows) -> dict[str, int]:
+    summary = {key: 0 for key in ("total", "not_run", "passed", "failed", "blocked", "ignored", "unavailable")}
+    for record, case in rows:
+        summary["total"] += 1
+        summary[record.result if record.result in {"passed", "failed", "blocked", "ignored"} else "not_run"] += 1
+        if case is None:
+            summary["unavailable"] += 1
+    return summary
+
+
+def _record_lifecycle(db, test_run, action, target_status, actor_id, *, reason=None, summary=None):
+    operation_time = datetime.now().replace(microsecond=0)
+    db.add(AuditLog(
+        actor_id=actor_id, action=action, object_type="test_run", object_id=test_run.id,
+        create_time=operation_time,
+        before_data={"status": test_run.status},
+        after_data={"status": target_status, "reason": reason, "result_summary": summary},
+    ))
+    test_run.status = target_status
+    test_run.updater_id = actor_id
+    if action == "start" and test_run.actual_started_at is None:
+        test_run.actual_started_at = operation_time
+    elif action == "complete":
+        test_run.actual_completed_at = operation_time
+    elif action == "reopen":
+        test_run.actual_completed_at = None
+
+
+def complete_test_run(db: Session, test_run_id: int, payload: TestRunCompleteRequest, actor_id: int) -> TestRun:
+    test_run = _locked_mutable_test_run(db, test_run_id)
+    if test_run.status != "running":
+        raise HTTPException(status_code=409, detail={"code": "TEST_RUN_NOT_RUNNING", "message": "测试单尚未开始执行，不能完成"})
+    rows = db.query(TestRunCase, TestCase).outerjoin(TestCase, and_(
+        TestCase.id == TestRunCase.test_case_id, TestCase.project_id == test_run.project_id, TestCase.deleted == 0,
+    )).filter(TestRunCase.test_run_id == test_run.id).with_for_update().populate_existing().all()
+    summary = _result_summary(rows)
+    if not summary["total"]:
+        raise HTTPException(status_code=409, detail={"code": "TEST_RUN_EMPTY", "message": "测试单尚未选择用例，不能完成"})
+    reason = (payload.reason or "").strip() or None
+    if (summary["not_run"] or summary["blocked"] or summary["unavailable"]) and not (payload.confirm_incomplete and reason):
+        raise HTTPException(status_code=422, detail={
+            "code": "TEST_RUN_INCOMPLETE", "message": "存在未执行、阻塞或不可用用例，请确认并填写完成原因", "result_summary": summary,
+        })
+    _record_lifecycle(db, test_run, "complete", "finished", actor_id, reason=reason, summary=summary)
+    db.commit()
+    db.refresh(test_run)
+    return test_run
+
+
+def reopen_test_run(db: Session, test_run_id: int, actor_id: int) -> TestRun:
+    test_run = _locked_mutable_test_run(db, test_run_id, allow_finished=True)
+    if test_run.status != "finished":
+        raise HTTPException(status_code=409, detail={"code": "TEST_RUN_NOT_FINISHED", "message": "只有已完成的测试单才能重新执行"})
+    _record_lifecycle(db, test_run, "reopen", "running", actor_id)
+    db.commit()
+    db.refresh(test_run)
     return test_run
 
 

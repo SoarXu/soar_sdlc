@@ -15,6 +15,12 @@ export function executionBugActualHtml(execution) {
   return rows.map(safeExecutionActualHtml).filter(hasMeaningfulRichText).join('<br>')
 }
 
+export function executionBugExpectedHtml(execution, testCase) {
+  const rows = Array.isArray(execution?.steps_result_json) ? execution.steps_result_json : []
+  const values = rows.map(row => safeExecutionCellHtml(row.expected, row.rich_content)).filter(hasMeaningfulRichText)
+  return values.length ? values.join('<br>') : bugFieldHtml(testCase?.expected_result)
+}
+
 export function executionBugReproduceHtml(execution, testCase) {
   const rows = Array.isArray(execution?.steps_result_json) ? execution.steps_result_json : []
   if (!rows.length) {

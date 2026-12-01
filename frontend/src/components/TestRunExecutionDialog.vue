@@ -53,9 +53,9 @@
       <div class="run-execution-footer">
         <span v-if="testCase && !complete">保存后自动进入下一条用例</span><span v-else></span>
         <div>
-          <el-button :disabled="saving" @click="close">{{ complete ? '完成' : '结束执行' }}</el-button>
+          <el-button :disabled="saving" @click="close">{{ complete ? '关闭' : '结束执行' }}</el-button>
           <el-button v-if="current && !complete" :disabled="saving || loading" @click="skip">跳过此用例</el-button>
-          <el-button v-if="testCase && !complete" type="primary" :loading="saving" :disabled="loading || !!error" @click="saveCurrent">{{ currentIndex + 1 === total ? '保存并完成' : '保存并执行下一条' }}</el-button>
+          <el-button v-if="testCase && !complete" type="primary" :loading="saving" :disabled="loading || !!error" @click="saveCurrent">{{ currentIndex + 1 === total ? '保存并结束本轮' : '保存并执行下一条' }}</el-button>
         </div>
       </div>
     </template>

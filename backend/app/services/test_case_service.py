@@ -5,6 +5,7 @@ from sqlalchemy import and_
 from sqlalchemy.orm import Session
 
 from app.core.test_case_execution import calculate_execution_result as _calculate_execution_result
+from app.core.test_case_bug import build_actual_result, build_expected_result, build_reproduce_steps
 
 from app.models.bug import Bug
 from app.models.requirement import Requirement
@@ -132,9 +133,12 @@ def list_test_case_executions(db: Session, test_case_id: int) -> list[TestCaseEx
         db.query(TestCaseExecutionLog, TestRun.name, TestRun.deleted)
         .outerjoin(TestRun, and_(TestRun.id == TestCaseExecutionLog.test_run_id, TestRun.project_id == test_case.project_id))
         .filter(TestCaseExecutionLog.test_case_id == test_case_id)
-        .order_by(TestCaseExecutionLog.execute_time.desc(), TestCaseExecutionLog.id.desc())
         .all()
     )
+    # MySQL filesort includes the screenshot JSON in joined rows and can exhaust
+    # sort_buffer_size. The history endpoint already returns all rows; sort their
+    # references here without copying the large payload into a database sort.
+    rows.sort(key=lambda row: (row[0].execute_time, row[0].id), reverse=True)
     return [
         TestCaseExecutionRead.model_validate(execution).model_copy(update={
             "test_run_name": run_name,
@@ -151,6 +155,7 @@ def create_bug_from_test_case(
     actor_id: int | None = None,
 ) -> Bug:
     test_case = _get_active_test_case(db, test_case_id)
+    source_context = (test_case.project_id, test_case.requirement_id, test_case.iteration_id)
     latest_execution = (
         db.query(TestCaseExecutionLog)
         .filter(TestCaseExecutionLog.test_case_id == test_case.id)
@@ -159,6 +164,8 @@ def create_bug_from_test_case(
     )
     if not latest_execution or latest_execution.result not in {"failed", "blocked"}:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="仅失败或阻塞的用例可以提交 Bug")
+    if payload.execution_id is not None and payload.execution_id != latest_execution.id:
+        raise HTTPException(status_code=409, detail="执行记录已更新，请重新打开提交窗口")
 
     requirement = (
         db.query(Requirement).filter(Requirement.id == test_case.requirement_id, Requirement.deleted == 0).first()
@@ -179,6 +186,21 @@ def create_bug_from_test_case(
     ensure_iteration_assignment_mutable(db, None, inherited_iteration_id)
     _ensure_iteration_can_accept_bug(db, inherited_iteration_id, project_id)
 
+    test_case = db.query(TestCase).filter(
+        TestCase.id == test_case_id, TestCase.deleted == 0,
+    ).with_for_update().populate_existing().first()
+    if test_case is None:
+        raise HTTPException(status_code=404, detail="Test case not found")
+    if (test_case.project_id, test_case.requirement_id, test_case.iteration_id) != source_context:
+        raise HTTPException(status_code=409, detail="用例归属已更新，请刷新页面后重试")
+    latest_execution = db.query(TestCaseExecutionLog).filter(
+        TestCaseExecutionLog.test_case_id == test_case.id,
+    ).order_by(TestCaseExecutionLog.execute_time.desc(), TestCaseExecutionLog.id.desc()).with_for_update().populate_existing().first()
+    if payload.execution_id is not None and (latest_execution is None or payload.execution_id != latest_execution.id):
+        raise HTTPException(status_code=409, detail="执行记录已更新，请重新打开提交窗口")
+    if not latest_execution or latest_execution.result not in {"failed", "blocked"}:
+        raise HTTPException(status_code=400, detail="仅失败或阻塞的用例可以提交 Bug")
+
     workflow_values = initial_work_item_workflow_values(
         db,
         "bug",
@@ -197,9 +219,9 @@ def create_bug_from_test_case(
         priority=payload.priority,
         owner_id=requirement.owner_id if requirement else None,
         proposer=payload.proposer or user_display_name(db, latest_execution.executor_id),
-        reproduce_steps=payload.reproduce_steps or _build_reproduce_steps(test_case, latest_execution),
-        expected_result=payload.expected_result or test_case.expected_result,
-        actual_result=payload.actual_result or _build_actual_result(latest_execution),
+        reproduce_steps=payload.reproduce_steps or build_reproduce_steps(test_case, latest_execution),
+        expected_result=payload.expected_result or build_expected_result(test_case, latest_execution),
+        actual_result=payload.actual_result or build_actual_result(latest_execution),
         **workflow_values,
         lifecycle_phase=test_case.lifecycle_phase,
         creator_id=actor_id,
@@ -224,58 +246,3 @@ def _get_active_test_case(db: Session, test_case_id: int) -> TestCase:
     if not test_case:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Test case not found")
     return test_case
-
-
-def _build_reproduce_steps(test_case: TestCase, execution: TestCaseExecutionLog) -> str:
-    rows = execution.steps_result_json if isinstance(execution.steps_result_json, list) else []
-    lines = ["<p>[步骤]</p>", "<ol>"]
-    for row in rows:
-        if isinstance(row, dict):
-            lines.append(f"<li>{_execution_cell_html(row.get('step'), row.get('rich_content'))}</li>")
-    lines.append("</ol>")
-    lines.append("<p>[结果]</p>")
-    lines.append("<ol>")
-    for row in rows:
-        if isinstance(row, dict):
-            result = row.get("result") or "-"
-            actual = row.get("actual") or ""
-            lines.append(f"<li>{_escape_text(result)} {_escape_text(actual)}</li>")
-    lines.append("</ol>")
-    lines.append("<p>[期望]</p>")
-    lines.append("<ol>")
-    for row in rows:
-        if isinstance(row, dict):
-            lines.append(f"<li>{_execution_cell_html(row.get('expected'), row.get('rich_content'))}</li>")
-    lines.append("</ol>")
-    if not rows and test_case.expected_result:
-        lines.append(f"<p>{test_case.expected_result}</p>")
-    return "".join(lines)
-
-
-def _build_actual_result(execution: TestCaseExecutionLog) -> str | None:
-    rows = execution.steps_result_json if isinstance(execution.steps_result_json, list) else []
-    rows = [row for row in rows if isinstance(row, dict)]
-    if any(isinstance(row.get("actual_html"), str) and row["actual_html"].strip() for row in rows):
-        values = [
-            row["actual_html"] if isinstance(row.get("actual_html"), str) and row["actual_html"].strip()
-            else _escape_text(row.get("actual")).replace("\n", "<br>")
-            for row in rows
-        ]
-        return "<br>".join(value for value in values if value)
-    actual_values = [str(row.get("actual")) for row in rows if isinstance(row, dict) and row.get("actual")]
-    return "\n".join(actual_values) if actual_values else execution.result
-
-
-def _execution_cell_html(value, rich_content) -> str:
-    return str(value or "") if rich_content else _escape_text(value).replace("\n", "<br>")
-
-
-def _escape_text(value) -> str:
-    return (
-        str(value or "")
-        .replace("&", "&amp;")
-        .replace("<", "&lt;")
-        .replace(">", "&gt;")
-        .replace('"', "&quot;")
-        .replace("'", "&#39;")
-    )

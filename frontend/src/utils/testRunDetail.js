@@ -1,4 +1,4 @@
-const runStatuses = { planning: '规划中', running: '执行中', finished: '完成' }
+const runStatuses = { planning: '规划中', running: '执行中', finished: '已完成' }
 const runResults = { not_run: '未执行', passed: '通过', failed: '失败', blocked: '阻塞', ignored: '忽略' }
 
 export function runStatusLabel(value) { return runStatuses[value] || value || '-' }

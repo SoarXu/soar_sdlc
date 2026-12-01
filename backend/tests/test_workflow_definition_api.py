@@ -68,6 +68,43 @@ def test_create_and_list_workflow_definition(client: TestClient):
     assert data["id"] in {item["id"] for item in listed.json()}
 
 
+@pytest.mark.parametrize(
+    "legacy_roles,expected_roles",
+    [
+        ("reporter", "project_member"),
+        ("project_member,reporter", "project_member"),
+        ("current_handler,reporter", "current_handler,project_member"),
+    ],
+)
+def test_save_bug_graph_migrates_stale_reporter_permissions(
+    client: TestClient, legacy_roles: str, expected_roles: str,
+):
+    config_id = _create_config(client)
+    definition = client.post(
+        "/api/v1/workflow-definitions",
+        json={
+            "name": f"Legacy bug permissions {uuid4().hex[:8]}",
+            "object_type": "bug",
+            "scope_type": "assignee_rule_config",
+            "scope_id": config_id,
+        },
+    ).json()
+    url = f"/api/v1/workflow-definitions/{definition['id']}/graph"
+    response = client.put(url, json={
+        "initial_state_id": -1,
+        "states": [{"id": -1, "status_name": "待处理", "category": "start"}],
+        "transitions": [{
+            "action_name": "评论", "from_state_id": -1, "to_state_id": -1,
+            "allowed_roles": legacy_roles,
+        }],
+    })
+    assert response.status_code == 200, response.text
+    assert response.json()["transitions"][0]["allowed_roles"] == expected_roles
+    persisted = client.get(f"/api/v1/workflow-definitions/{definition['id']}")
+    assert persisted.status_code == 200, persisted.text
+    assert persisted.json()["transitions"][0]["allowed_roles"] == expected_roles
+
+
 def test_assignee_rule_scheme_rejects_duplicate_enabled_object_workflows(client: TestClient):
     config_id = _create_config(client, clear_initial_definitions=False)
     payload = {

@@ -307,7 +307,7 @@
               <el-table-column label="迭代" width="160"><template #default="{ row }">{{ labelById(projectIterationOptions, row.iteration_id) }}</template></el-table-column>
               <el-table-column label="测试人" width="140"><template #default="{ row }">{{ userLabel(users, row.test_owner_id) }}</template></el-table-column>
               <el-table-column label="状态" width="110"><template #default="{ row }">{{ testRunStatusLabel(row.status) }}</template></el-table-column>
-              <el-table-column label="操作" width="260" fixed="right"><template #default="{ row }"><el-button v-if="canManageCurrentTestCase" link type="primary" @click="openRunEdit(row)">编辑</el-button><el-button v-if="canManageCurrentTestCase" link type="success" @click="openRunCaseSelection(row)">选用例</el-button><el-button v-if="canManageCurrentTestCase" link type="warning" @click="runExecutionDialog.open(row)">执行</el-button><el-popconfirm v-if="canManageCurrentTestCase" title="确认删除该测试单？" @confirm="removeRun(row.id)"><template #reference><el-button link type="danger">删除</el-button></template></el-popconfirm></template></el-table-column>
+              <el-table-column label="操作" width="420" fixed="right"><template #default="{ row }"><el-button v-if="canManageCurrentTestCase" link type="primary" @click="openRunEdit(row)">编辑</el-button><el-button v-if="canManageCurrentTestCase && row.status !== 'finished'" link type="success" @click="openRunCaseSelection(row)">选用例</el-button><TestRunLifecycleActions v-if="canManageCurrentTestCase" :run="row" @changed="refreshAfterMutation" @execute="runExecutionDialog.open($event)" /><el-popconfirm v-if="canManageCurrentTestCase" title="确认删除该测试单？" @confirm="removeRun(row.id)"><template #reference><el-button link type="danger">删除</el-button></template></el-popconfirm></template></el-table-column>
             </el-table>
             <div class="table-pagination">
               <el-pagination
@@ -664,7 +664,7 @@
     </el-dialog>
 
     <el-dialog v-model="runDialogVisible" :title="editingRunId ? '编辑测试单' : '新增测试单'" width="560px">
-      <el-form label-position="top"><el-form-item label="测试单名称" required><el-input v-model="runForm.name" /></el-form-item><div class="form-grid"><el-form-item label="迭代"><el-select v-model="runForm.iteration_id" clearable filterable><el-option v-for="iteration in projectIterationOptions" :key="iteration.id" :label="iteration.name" :value="iteration.id" /></el-select></el-form-item><el-form-item label="测试负责人"><el-select v-model="runForm.test_owner_id" clearable filterable placeholder="请选择项目成员" no-data-text="当前项目暂无可选成员"><el-option v-for="user in runOwnerOptions" :key="user.id" :label="user.full_name || user.username" :value="user.id" /><el-option v-if="unchangedRunOwner && !runOwnerOptions.some(user => user.id === runForm.test_owner_id)" :value="runForm.test_owner_id" :label="`${userLabel(users, runForm.test_owner_id)}（历史负责人）`" disabled /></el-select></el-form-item><el-form-item label="状态"><el-select v-model="runForm.status"><el-option label="规划中" value="planning" /><el-option label="执行中" value="running" /><el-option label="完成" value="finished" /></el-select></el-form-item></div><el-form-item label="备注"><el-input v-model="runForm.remark" type="textarea" :rows="3" /></el-form-item></el-form>
+      <el-form label-position="top"><el-form-item label="测试单名称" required><el-input v-model="runForm.name" /></el-form-item><div class="form-grid"><el-form-item label="迭代"><el-select v-model="runForm.iteration_id" :disabled="editingRunId && runForm.status === 'finished'" clearable filterable><el-option v-for="iteration in projectIterationOptions" :key="iteration.id" :label="iteration.name" :value="iteration.id" /></el-select></el-form-item><el-form-item label="测试负责人"><el-select v-model="runForm.test_owner_id" clearable filterable placeholder="请选择项目成员" no-data-text="当前项目暂无可选成员"><el-option v-for="user in runOwnerOptions" :key="user.id" :label="user.full_name || user.username" :value="user.id" /><el-option v-if="unchangedRunOwner && !runOwnerOptions.some(user => user.id === runForm.test_owner_id)" :value="runForm.test_owner_id" :label="`${userLabel(users, runForm.test_owner_id)}（历史负责人）`" disabled /></el-select></el-form-item></div><el-form-item label="备注"><el-input v-model="runForm.remark" type="textarea" :rows="3" /></el-form-item></el-form>
       <template #footer><el-button @click="runDialogVisible = false">取消</el-button><el-button type="primary" :loading="saving" @click="submitRun">保存</el-button></template>
     </el-dialog>
 
@@ -734,6 +734,8 @@ import WorkflowActionButtons from '../components/WorkflowActionButtons.vue'
 import BatchAssignmentBar from '../components/BatchAssignmentBar.vue'
 import TestCaseImportDialog from '../components/TestCaseImportDialog.vue'
 import TestRunExecutionDialog from '../components/TestRunExecutionDialog.vue'
+import TestRunLifecycleActions from '../components/TestRunLifecycleActions.vue'
+import { testRunFormPayload } from '../utils/testRunLifecycle'
 import TestRunHistorySource from '../components/TestRunHistorySource.vue'
 import RequirementImportDialog from '../components/RequirementImportDialog.vue'
 import BatchDeleteButton from '../components/BatchDeleteButton.vue'
@@ -960,7 +962,7 @@ const priorityLevelOptions = [
 const testRunStatusOptions = [
   { label: '规划中', value: 'planning' },
   { label: '执行中', value: 'running' },
-  { label: '完成', value: 'finished' }
+  { label: '已完成', value: 'finished' }
 ]
 const projectMemberRoleOptions = computed(() => {
   const enabledRoles = roleCatalog.value
@@ -1490,18 +1492,22 @@ async function openCaseExecution(row) {
 }
 async function openCaseBug(row) {
   if (!canCreateBugFromCase(row)) return
-  bugSourceCase.value = row
-  const history = (await fetchTestCaseExecutions(row.id)).data
-  const latest = history[0]
-  Object.assign(caseBugForm, {
-    title: row.title,
-    bug_type: DEFAULT_BUG_TYPE_KEY,
-    severity: '3',
-    priority: '3',
-    reproduce_steps: buildReproduceText(latest, row),
-    actual_result: buildActualText(latest)
-  })
-  caseBugVisible.value = true
+  try {
+    const history = (await fetchTestCaseExecutions(row.id)).data
+    const latest = history[0]
+    Object.assign(caseBugForm, {
+      title: row.title,
+      bug_type: DEFAULT_BUG_TYPE_KEY,
+      severity: '3',
+      priority: '3',
+      reproduce_steps: buildReproduceText(latest, row),
+      actual_result: buildActualText(latest)
+    })
+    bugSourceCase.value = row
+    caseBugVisible.value = true
+  } catch (error) {
+    showActionError(error, '执行记录加载失败，请重试')
+  }
 }
 function openRunCreate() { editingRunId.value = null; originalRunOwner.value = null; resetRunForm(); runDialogVisible.value = true }
 function openRunEdit(row) { editingRunId.value = row.id; originalRunOwner.value = { project_id: row.project_id, test_owner_id: row.test_owner_id }; Object.assign(runForm, { ...row, remark: row.remark || '' }); runDialogVisible.value = true }
@@ -1773,7 +1779,7 @@ async function submitRun() {
   if (runForm.test_owner_id && !unchangedRunOwner.value && !runOwnerOptions.value.some(user => user.id === runForm.test_owner_id)) return ElMessage.warning('请选择当前项目的成员作为测试负责人')
   saving.value = true
   try {
-    const payload = { ...runForm, project_id: projectId.value, iteration_id: runForm.iteration_id || null, test_owner_id: runForm.test_owner_id || null }
+    const payload = testRunFormPayload({ ...runForm, project_id: projectId.value })
     if (editingRunId.value) await updateTestRun(editingRunId.value, payload)
     else await createTestRun(payload)
     runDialogVisible.value = false

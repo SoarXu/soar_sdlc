@@ -93,6 +93,7 @@ def move_requirement_dependents_to_iteration(
     reason: str,
     remark: str | None = None,
     target_project_id: int | None = None,
+    allowed_project_ids: set[int] | None = None,
 ) -> None:
     tasks = (
         db.query(Task)
@@ -110,6 +111,10 @@ def move_requirement_dependents_to_iteration(
         .with_for_update()
         .all()
     )
+    if allowed_project_ids is not None and any(
+        item.project_id not in allowed_project_ids for item in [*tasks, *following_bugs]
+    ):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="无权访问关联工作项所属项目")
     _ensure_dependency_sources_mutable(db, [*tasks, *following_bugs], target_iteration_id)
     root_tasks = [task for task in tasks if task.parent_task_id is None]
     if root_tasks:

@@ -6,7 +6,6 @@ from app.db.session import get_db
 from app.models.user import User
 from app.services.project_permission_service import (
     ensure_audit_view_permission,
-    ensure_work_item_create_permission,
     ensure_work_item_delete_permission,
     ensure_project_view_permission,
 )
@@ -56,12 +55,7 @@ def post_task(
     db: Session = Depends(get_db),
     current_user: User | None = Depends(get_optional_current_user),
 ):
-    if payload.parent_task_id is not None:
-        parent = get_task(db, payload.parent_task_id)
-        ensure_work_item_create_permission(db, parent.project_id, current_user)
-    else:
-        ensure_work_item_create_permission(db, payload.project_id, current_user)
-    return create_task(db, payload, actor_id=current_user.id if current_user else None)
+    return create_task(db, payload, current_user)
 
 
 @router.get("/{task_id}/children", response_model=TaskPageRead)
@@ -84,7 +78,7 @@ def patch_task(
     db: Session = Depends(get_db),
     current_user: User | None = Depends(get_optional_current_user),
 ):
-    return update_task(db, task_id, payload, actor_id=current_user.id if current_user else None)
+    return update_task(db, task_id, payload, current_user)
 
 
 @router.get("/{task_id}/status-operations", response_model=list[StatusOperationRead])

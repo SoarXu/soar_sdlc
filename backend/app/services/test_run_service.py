@@ -345,8 +345,15 @@ def finish_test_run_execution_session(db: Session, test_run_id: int, session_id:
     return _execution_session_read(session)
 
 
-def list_test_run_cases(db: Session) -> list[TestRunCase]:
-    return db.query(TestRunCase).order_by(TestRunCase.id.desc()).all()
+def list_test_run_cases(db: Session, actor, *, test_run_id: int | None = None) -> list[TestRunCase]:
+    query = db.query(TestRunCase).join(TestRun, TestRun.id == TestRunCase.test_run_id).filter(TestRun.deleted == 0)
+    if test_run_id is not None:
+        test_run = _get_active_test_run(db, test_run_id)
+        ensure_project_view_permission(db, test_run.project_id, actor)
+        query = query.filter(TestRun.id == test_run_id)
+    else:
+        query = query.filter(TestRun.project_id.in_(visible_project_ids(db, actor)))
+    return query.order_by(TestRunCase.id.desc()).all()
 
 
 def _get_active_test_run(

@@ -2,7 +2,7 @@ from fastapi import APIRouter, Depends, File, Form, Response, UploadFile, status
 from pydantic import TypeAdapter, ValidationError
 from sqlalchemy.orm import Session
 
-from app.core.auth_dependencies import get_optional_current_user
+from app.core.auth_dependencies import get_current_user, get_optional_current_user
 from app.db.session import get_db
 from app.models.user import User
 from app.services.project_permission_service import (
@@ -126,8 +126,12 @@ def get_requirement_detail(requirement_id: int, db: Session = Depends(get_db), c
 
 
 @router.get("/{requirement_id}/validation-cases", response_model=RequirementValidationCasesRead)
-def get_requirement_validation_cases(requirement_id: int, db: Session = Depends(get_db)):
-    return requirement_validation_cases(db, requirement_id)
+def get_requirement_validation_cases(
+    requirement_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    return requirement_validation_cases(db, requirement_id, current_user)
 
 
 @router.post("", response_model=RequirementRead)

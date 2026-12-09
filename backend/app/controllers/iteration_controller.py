@@ -1,7 +1,7 @@
 from fastapi import APIRouter, Depends, Response, status
 from sqlalchemy.orm import Session
 
-from app.core.auth_dependencies import get_optional_current_user
+from app.core.auth_dependencies import get_current_user, get_optional_current_user
 from app.db.session import get_db
 from app.models.iteration import Iteration, IterationProject
 from app.models.user import User
@@ -98,11 +98,11 @@ def patch_iteration(
 def get_iteration_detail_view(
     iteration_id: int,
     db: Session = Depends(get_db),
-    current_user: User | None = Depends(get_optional_current_user),
+    current_user: User = Depends(get_current_user),
 ):
     _ensure_delivery_iteration_operation(db, iteration_id)
     _ensure_can_view_iteration(db, iteration_id, current_user)
-    return get_iteration_detail(db, iteration_id)
+    return get_iteration_detail(db, iteration_id, current_user)
 
 
 @router.get("/{iteration_id}/status-operations", response_model=list[StatusOperationRead])
@@ -120,19 +120,24 @@ def defer_iteration_work_items(
     iteration_id: int,
     payload: DeferIterationWorkItemsRequest,
     db: Session = Depends(get_db),
-    current_user: User | None = Depends(get_optional_current_user),
+    current_user: User = Depends(get_current_user),
 ):
     _ensure_delivery_iteration_operation(db, iteration_id)
     _ensure_delivery_iteration_operation(db, payload.target_iteration_id)
     _ensure_can_manage_iteration_scope(db, iteration_id, current_user)
     _ensure_can_manage_iteration_scope(db, payload.target_iteration_id, current_user)
-    return defer_work_items(db, iteration_id, payload, actor_id=current_user.id if current_user else None)
+    return defer_work_items(db, iteration_id, payload, actor_id=current_user.id, actor=current_user)
 
 
 @router.get("/{iteration_id}/available-requirements")
-def get_available_requirements(iteration_id: int, db: Session = Depends(get_db)):
+def get_available_requirements(
+    iteration_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
     _ensure_delivery_iteration_operation(db, iteration_id)
-    return available_requirements(db, iteration_id)
+    _ensure_can_view_iteration(db, iteration_id, current_user)
+    return available_requirements(db, iteration_id, current_user)
 
 
 @router.post("/{iteration_id}/requirements")
@@ -140,7 +145,7 @@ def post_iteration_requirements(
     iteration_id: int,
     payload: LinkRequirementsRequest,
     db: Session = Depends(get_db),
-    current_user: User | None = Depends(get_optional_current_user),
+    current_user: User = Depends(get_current_user),
 ):
     _ensure_delivery_iteration_operation(db, iteration_id)
     _ensure_can_manage_iteration_scope(db, iteration_id, current_user)
@@ -148,7 +153,8 @@ def post_iteration_requirements(
         db,
         iteration_id,
         payload.requirement_ids,
-        actor_id=current_user.id if current_user else None,
+        actor_id=current_user.id,
+        actor=current_user,
     )
 
 
@@ -157,18 +163,23 @@ def delete_iteration_requirement(
     iteration_id: int,
     requirement_id: int,
     db: Session = Depends(get_db),
-    current_user: User | None = Depends(get_optional_current_user),
+    current_user: User = Depends(get_current_user),
 ):
     _ensure_delivery_iteration_operation(db, iteration_id)
     _ensure_can_manage_iteration_scope(db, iteration_id, current_user)
-    unlink_requirement(db, iteration_id, requirement_id, actor_id=current_user.id if current_user else None)
+    unlink_requirement(db, iteration_id, requirement_id, actor_id=current_user.id, actor=current_user)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.get("/{iteration_id}/available-tasks")
-def get_available_tasks(iteration_id: int, db: Session = Depends(get_db)):
+def get_available_tasks(
+    iteration_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
     _ensure_delivery_iteration_operation(db, iteration_id)
-    return available_tasks(db, iteration_id)
+    _ensure_can_view_iteration(db, iteration_id, current_user)
+    return available_tasks(db, iteration_id, current_user)
 
 
 @router.post("/{iteration_id}/tasks")
@@ -176,11 +187,11 @@ def post_iteration_tasks(
     iteration_id: int,
     payload: LinkTasksRequest,
     db: Session = Depends(get_db),
-    current_user: User | None = Depends(get_optional_current_user),
+    current_user: User = Depends(get_current_user),
 ):
     _ensure_delivery_iteration_operation(db, iteration_id)
     _ensure_can_manage_iteration_scope(db, iteration_id, current_user)
-    return link_tasks(db, iteration_id, payload.task_ids, actor_id=current_user.id if current_user else None)
+    return link_tasks(db, iteration_id, payload.task_ids, actor_id=current_user.id, actor=current_user)
 
 
 @router.post("/{iteration_id}/bugs")
@@ -188,11 +199,11 @@ def post_iteration_bugs(
     iteration_id: int,
     payload: LinkBugsRequest,
     db: Session = Depends(get_db),
-    current_user: User | None = Depends(get_optional_current_user),
+    current_user: User = Depends(get_current_user),
 ):
     _ensure_delivery_iteration_operation(db, iteration_id)
     _ensure_can_manage_iteration_scope(db, iteration_id, current_user)
-    return link_bugs(db, iteration_id, payload.bug_ids, actor_id=current_user.id if current_user else None)
+    return link_bugs(db, iteration_id, payload.bug_ids, actor_id=current_user.id, actor=current_user)
 
 
 @router.delete("/{iteration_id}/tasks/{task_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -200,11 +211,11 @@ def delete_iteration_task(
     iteration_id: int,
     task_id: int,
     db: Session = Depends(get_db),
-    current_user: User | None = Depends(get_optional_current_user),
+    current_user: User = Depends(get_current_user),
 ):
     _ensure_delivery_iteration_operation(db, iteration_id)
     _ensure_can_manage_iteration(db, iteration_id, current_user)
-    unlink_task(db, iteration_id, task_id, actor_id=current_user.id if current_user else None)
+    unlink_task(db, iteration_id, task_id, actor_id=current_user.id, actor=current_user)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 

@@ -66,7 +66,9 @@ def create_completion_snapshot(
     return snapshot
 
 
-def get_completion_snapshot(db: Session, iteration_id: int) -> dict | None:
+def get_completion_snapshot(
+    db: Session, iteration_id: int, allowed_project_ids: set[int] | None = None
+) -> dict | None:
     snapshot = (
         db.query(IterationCompletionSnapshot)
         .filter(IterationCompletionSnapshot.iteration_id == iteration_id)
@@ -74,6 +76,19 @@ def get_completion_snapshot(db: Session, iteration_id: int) -> dict | None:
     )
     if not snapshot:
         return None
+    if allowed_project_ids is not None:
+        # Keep the recorded counts and rows together. A partial view uses the filtered live metrics.
+        for object_type, model in DIRECT_MODELS.items():
+            item_ids = {item["id"] for item in snapshot.items.get(object_type, [])}
+            if not item_ids:
+                continue
+            visible_ids = {
+                item_id for (item_id,) in db.query(model.id)
+                .filter(model.id.in_(item_ids), model.project_id.in_(allowed_project_ids))
+                .all()
+            }
+            if visible_ids != item_ids:
+                return None
     return {
         "action": snapshot.action,
         "ended_at": snapshot.ended_at,

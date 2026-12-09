@@ -16,6 +16,10 @@ class Settings(BaseSettings):
     integration_encryption_key: str = ""
     access_token_expire_minutes: int = 1440
     ldap_access_token_expire_minutes: int = Field(default=480, ge=1, le=480)
+    mcp_external_jwt_secret: str = ""
+    mcp_external_jwt_issuer: str = ""
+    mcp_external_jwt_audience: str = ""
+    mcp_client_secret: str = ""
     database_url: str = "mysql+pymysql://root:root123@localhost:3306/intellective_bio_sdlc?charset=utf8mb4"
     backend_cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
     slow_api_request_ms: int = 1000
@@ -24,6 +28,19 @@ class Settings(BaseSettings):
     def require_release_metadata(self):
         if self.app_env == "production" and (not self.app_version.strip() or not self.git_commit.strip()):
             raise ValueError("production requires release metadata: APP_VERSION and GIT_COMMIT")
+        return self
+
+    @model_validator(mode="after")
+    def validate_mcp_auth(self):
+        values = (self.mcp_external_jwt_secret, self.mcp_external_jwt_issuer,
+                  self.mcp_external_jwt_audience, self.mcp_client_secret)
+        if any(values):
+            if not all(value.strip() for value in values):
+                raise ValueError("MCP token exchange requires Gateway JWT settings and a client secret")
+            if min(len(self.mcp_external_jwt_secret.encode()), len(self.mcp_client_secret.encode())) < 32:
+                raise ValueError("MCP secrets must be at least 32 bytes")
+            if len({self.secret_key, self.mcp_external_jwt_secret, self.mcp_client_secret}) != 3:
+                raise ValueError("SDLC and MCP secrets must be distinct")
         return self
 
     @property

@@ -1,7 +1,7 @@
 from fastapi import APIRouter, Depends, Response, status
 from sqlalchemy.orm import Session
 
-from app.core.auth_dependencies import get_optional_current_user
+from app.core.auth_dependencies import get_current_user, get_optional_current_user
 from app.db.session import get_db
 from app.models.user import User
 from app.services.project_permission_service import (
@@ -50,8 +50,12 @@ def get_bug_detail(bug_id: int, db: Session = Depends(get_db), current_user: Use
 
 
 @router.get("/{bug_id}/validation-context", response_model=BugValidationContextRead)
-def get_bug_validation_context(bug_id: int, db: Session = Depends(get_db)):
-    return bug_validation_context(db, bug_id)
+def get_bug_validation_context(
+    bug_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    return bug_validation_context(db, bug_id, current_user)
 
 
 @router.patch("/{bug_id}", response_model=BugRead)

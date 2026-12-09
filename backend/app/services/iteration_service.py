@@ -11,11 +11,13 @@ from app.models.requirement import Requirement
 from app.models.task import Task
 from app.models.test_case import TestCase
 from app.models.test_run import TestRun
+from app.models.user import User
 from app.models.workflow_definition import WorkflowState, WorkflowTransition
 from app.models.work_item_iteration_history import WorkItemIterationHistory
 from app.services.lifecycle_service import project_lifecycle_phase
 from app.services.status_operation_service import create_status_operation, list_status_operations
 from app.services.iteration_completion_snapshot_service import get_completion_snapshot
+from app.services.project_permission_service import is_system_admin, visible_project_ids
 from app.services.iteration_assignment_service import (
     ELIGIBLE_ITERATION_CATEGORIES,
     fallback_iteration_for_project,
@@ -142,6 +144,8 @@ def defer_work_items(
     iteration_id: int,
     payload: DeferIterationWorkItemsRequest,
     actor_id: int | None = None,
+    *,
+    actor: User | None = None,
 ) -> dict:
     defer_reason = (payload.defer_reason or payload.remark or "").strip() or None
     locked_iterations = lock_iterations_for_mutation(db, {iteration_id, payload.target_iteration_id})
@@ -157,6 +161,13 @@ def defer_work_items(
     target_project_ids = _iteration_scoped_project_ids(db, target_iteration.id)
     requirements = _unfinished_requirements_for_defer(db, source_iteration.id, payload.requirement_ids)
     direct_tasks = _unfinished_direct_tasks_for_defer(db, source_iteration.id, payload.task_ids)
+    allowed_project_ids = visible_project_ids(db, actor) if actor is not None else None
+    if allowed_project_ids is not None:
+        if payload.requirement_ids is None:
+            requirements = [item for item in requirements if item.project_id in allowed_project_ids]
+        if payload.task_ids is None:
+            direct_tasks = [item for item in direct_tasks if item.project_id in allowed_project_ids]
+        _ensure_iteration_items_visible([*requirements, *direct_tasks], allowed_project_ids)
 
     if not requirements and not direct_tasks:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="没有可延期的未完成需求或任务")
@@ -183,6 +194,7 @@ def defer_work_items(
             actor_id=actor_id,
             reason="deferred",
             remark=defer_reason,
+            allowed_project_ids=allowed_project_ids,
         )
         moved_requirement_ids.append(requirement.id)
 
@@ -208,16 +220,24 @@ def list_iteration_status_operations(db: Session, iteration_id: int) -> list[dic
     return list_status_operations(db, "iteration", iteration_id)
 
 
-def get_iteration_detail(db: Session, iteration_id: int) -> dict:
+def get_iteration_detail(db: Session, iteration_id: int, actor: User) -> dict:
     iteration = _get_active_iteration(db, iteration_id)
     ensure_delivery_iteration(iteration)
     project_ids = _iteration_project_ids(db, iteration_id)
     scoped_project_ids = _iteration_scoped_project_ids(db, iteration_id)
+    allowed_project_ids = None if is_system_admin(db, actor.id) else visible_project_ids(db, actor)
+    if allowed_project_ids is not None:
+        scoped_project_ids &= allowed_project_ids
     requirements = _linked_requirements(db, iteration_id)
+    if allowed_project_ids is not None:
+        requirements = [item for item in requirements if item.project_id in allowed_project_ids]
     requirement_ids = [item.id for item in requirements]
     requirement_task_query = db.query(Task).filter(Task.deleted == 0, Task.requirement_id.in_(requirement_ids))
     direct_task_query = db.query(Task).filter(Task.deleted == 0, Task.iteration_id == iteration_id)
-    tasks_by_id = {task.id: task for task in [*requirement_task_query.all(), *direct_task_query.all()]}
+    tasks_by_id = {
+        task.id: task for task in [*requirement_task_query.all(), *direct_task_query.all()]
+        if allowed_project_ids is None or task.project_id in allowed_project_ids
+    }
     test_cases = (
         db.query(TestCase)
         .filter(TestCase.deleted == 0, TestCase.requirement_id.in_(requirement_ids))
@@ -231,9 +251,13 @@ def get_iteration_detail(db: Session, iteration_id: int) -> dict:
         .order_by(Bug.id.desc())
         .all()
     )
-    historical_bugs = _historical_bugs(db, iteration_id, {bug.id for bug in bugs})
-    completion_snapshot = get_completion_snapshot(db, iteration_id)
+    historical_bugs = _historical_bugs(db, iteration_id, {bug.id for bug in bugs}, allowed_project_ids)
+    completion_snapshot = get_completion_snapshot(db, iteration_id, allowed_project_ids)
     test_runs = db.query(TestRun).filter(TestRun.deleted == 0, TestRun.iteration_id == iteration_id).all()
+    if allowed_project_ids is not None:
+        test_cases = [item for item in test_cases if item.project_id in allowed_project_ids]
+        bugs = [item for item in bugs if item.project_id in allowed_project_ids]
+        test_runs = [item for item in test_runs if item.project_id in allowed_project_ids]
     covered_requirement_ids = {case.requirement_id for case in test_cases if case.requirement_id}
     snapshot_counts = (completion_snapshot or {}).get("counts", {})
     snapshot_terminal_counts = (completion_snapshot or {}).get("terminal_counts", {})
@@ -248,7 +272,7 @@ def get_iteration_detail(db: Session, iteration_id: int) -> dict:
     detail_project_ids = _merge_detail_project_ids(project_ids, requirements, tasks_by_id.values(), test_cases, bugs)
     return {
         "iteration": _iteration_to_dict(iteration, project_ids),
-        "projects": _projects_to_tree(db, _top_level_project_ids(db, detail_project_ids)),
+        "projects": _projects_to_tree(db, detail_project_ids, allowed_project_ids),
         "requirements": [_model_to_dict(item) for item in requirements],
         "tasks": [_model_to_dict(item) for item in sorted(tasks_by_id.values(), key=lambda item: item.id, reverse=True)],
         "test_cases": [_model_to_dict(item) for item in test_cases],
@@ -272,11 +296,11 @@ def get_iteration_detail(db: Session, iteration_id: int) -> dict:
     }
 
 
-def available_requirements(db: Session, iteration_id: int) -> list[Requirement]:
+def available_requirements(db: Session, iteration_id: int, actor: User) -> list[Requirement]:
     target = _get_active_iteration(db, iteration_id)
     ensure_delivery_iteration(target)
     ensure_iteration_mutable(target)
-    scoped_project_ids = _iteration_scoped_project_ids(db, iteration_id)
+    scoped_project_ids = _iteration_scoped_project_ids(db, iteration_id) & visible_project_ids(db, actor)
     source_iteration_ids = _eligible_source_iteration_ids(db, iteration_id)
     if not source_iteration_ids:
         return []
@@ -297,6 +321,8 @@ def link_requirements(
     iteration_id: int,
     requirement_ids: list[int],
     actor_id: int | None = None,
+    *,
+    actor: User | None = None,
 ) -> list[Requirement]:
     iteration = _get_active_iteration(db, iteration_id, for_update=True)
     ensure_delivery_iteration(iteration)
@@ -311,6 +337,8 @@ def link_requirements(
     )
     if len(requirements) != len(set(requirement_ids)):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="需求不存在")
+    allowed_project_ids = visible_project_ids(db, actor) if actor is not None else None
+    _ensure_iteration_items_visible(requirements, allowed_project_ids)
     for requirement in requirements:
         if requirement.project_id not in scoped_project_ids:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="需求不在迭代项目范围内")
@@ -324,9 +352,10 @@ def link_requirements(
             iteration_id,
             actor_id=actor_id,
             reason="linked",
+            allowed_project_ids=allowed_project_ids,
         )
     db.commit()
-    return _linked_requirements(db, iteration_id)
+    return _visible_iteration_items(_linked_requirements(db, iteration_id), allowed_project_ids)
 
 
 def unlink_requirement(
@@ -334,6 +363,8 @@ def unlink_requirement(
     iteration_id: int,
     requirement_id: int,
     actor_id: int | None = None,
+    *,
+    actor: User | None = None,
 ) -> None:
     iteration = _get_active_iteration(db, iteration_id, for_update=True)
     ensure_delivery_iteration(iteration)
@@ -346,6 +377,8 @@ def unlink_requirement(
         .first()
     )
     if requirement and requirement.iteration_id == iteration_id:
+        allowed_project_ids = visible_project_ids(db, actor) if actor is not None else None
+        _ensure_iteration_items_visible([requirement], allowed_project_ids)
         target = fallback_iteration_for_project(
             db, requirement.project_id, exclude_iteration_id=iteration_id
         )
@@ -358,15 +391,16 @@ def unlink_requirement(
             target.id,
             actor_id=actor_id,
             reason="unlinked",
+            allowed_project_ids=allowed_project_ids,
         )
         db.commit()
 
 
-def available_tasks(db: Session, iteration_id: int) -> list[Task]:
+def available_tasks(db: Session, iteration_id: int, actor: User) -> list[Task]:
     target = _get_active_iteration(db, iteration_id)
     ensure_delivery_iteration(target)
     ensure_iteration_mutable(target)
-    scoped_project_ids = _iteration_scoped_project_ids(db, iteration_id)
+    scoped_project_ids = _iteration_scoped_project_ids(db, iteration_id) & visible_project_ids(db, actor)
     source_iteration_ids = _eligible_source_iteration_ids(db, iteration_id)
     if not source_iteration_ids:
         return []
@@ -389,14 +423,21 @@ def link_tasks(
     iteration_id: int,
     task_ids: list[int],
     actor_id: int | None = None,
+    *,
+    actor: User | None = None,
 ) -> list[Task]:
     iteration = _get_active_iteration(db, iteration_id, for_update=True)
     ensure_delivery_iteration(iteration)
     ensure_iteration_mutable(iteration)
     scoped_project_ids = _iteration_scoped_project_ids(db, iteration_id)
-    tasks = db.query(Task).filter(Task.deleted == 0, Task.id.in_(task_ids)).all()
+    tasks = (
+        db.query(Task).filter(Task.deleted == 0, Task.id.in_(task_ids))
+        .order_by(Task.id.asc()).with_for_update().all()
+    )
     if len(tasks) != len(set(task_ids)):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="任务不存在")
+    allowed_project_ids = visible_project_ids(db, actor) if actor is not None else None
+    _ensure_iteration_items_visible(tasks, allowed_project_ids)
     for task in tasks:
         if task.parent_task_id is not None:
             raise HTTPException(
@@ -413,7 +454,8 @@ def link_tasks(
         _ensure_eligible_source_iteration(db, task.iteration_id, iteration_id)
         move_work_item_to_iteration(db, task, iteration_id, actor_id=actor_id, reason="linked")
     db.commit()
-    return db.query(Task).filter(Task.deleted == 0, Task.iteration_id == iteration_id).order_by(Task.id.desc()).all()
+    linked_tasks = db.query(Task).filter(Task.deleted == 0, Task.iteration_id == iteration_id).order_by(Task.id.desc()).all()
+    return _visible_iteration_items(linked_tasks, allowed_project_ids)
 
 
 def unlink_task(
@@ -421,12 +463,16 @@ def unlink_task(
     iteration_id: int,
     task_id: int,
     actor_id: int | None = None,
+    *,
+    actor: User | None = None,
 ) -> None:
     iteration = _get_active_iteration(db, iteration_id, for_update=True)
     ensure_delivery_iteration(iteration)
     ensure_iteration_mutable(iteration)
-    task = db.query(Task).filter(Task.id == task_id, Task.deleted == 0).first()
+    task = db.query(Task).filter(Task.id == task_id, Task.deleted == 0).with_for_update().first()
     if task and task.iteration_id == iteration_id:
+        allowed_project_ids = visible_project_ids(db, actor) if actor is not None else None
+        _ensure_iteration_items_visible([task], allowed_project_ids)
         if task.parent_task_id is not None:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
@@ -445,6 +491,8 @@ def link_bugs(
     iteration_id: int,
     bug_ids: list[int],
     actor_id: int | None = None,
+    *,
+    actor: User | None = None,
 ) -> list[Bug]:
     iteration = _get_active_iteration(db, iteration_id, for_update=True)
     ensure_delivery_iteration(iteration)
@@ -459,18 +507,32 @@ def link_bugs(
     )
     if len(bugs) != len(set(bug_ids)):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Bug 不存在")
+    allowed_project_ids = visible_project_ids(db, actor) if actor is not None else None
+    _ensure_iteration_items_visible(bugs, allowed_project_ids)
     for bug in bugs:
         if bug.project_id not in scoped_project_ids:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Bug 不在迭代项目范围内")
         _ensure_eligible_source_iteration(db, bug.iteration_id, iteration_id)
         move_work_item_to_iteration(db, bug, iteration_id, actor_id=actor_id, reason="linked")
     db.commit()
-    return (
+    linked_bugs = (
         db.query(Bug)
         .filter(Bug.deleted == 0, Bug.iteration_id == iteration_id)
         .order_by(Bug.id.desc())
         .all()
     )
+    return _visible_iteration_items(linked_bugs, allowed_project_ids)
+
+
+def _visible_iteration_items(items: list, allowed_project_ids: set[int] | None) -> list:
+    if allowed_project_ids is None:
+        return items
+    return [item for item in items if item.project_id in allowed_project_ids]
+
+
+def _ensure_iteration_items_visible(items: list, allowed_project_ids: set[int] | None) -> None:
+    if allowed_project_ids is not None and any(item.project_id not in allowed_project_ids for item in items):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="无权访问工作项所属项目")
 
 
 def _unlink_out_of_scope_iteration_items(
@@ -661,7 +723,12 @@ def _linked_requirements(db: Session, iteration_id: int) -> list[Requirement]:
     )
 
 
-def _historical_bugs(db: Session, iteration_id: int, current_bug_ids: set[int]) -> list[dict]:
+def _historical_bugs(
+    db: Session,
+    iteration_id: int,
+    current_bug_ids: set[int],
+    allowed_project_ids: set[int] | None,
+) -> list[dict]:
     rows = (
         db.query(WorkItemIterationHistory)
         .filter(
@@ -673,10 +740,14 @@ def _historical_bugs(db: Session, iteration_id: int, current_bug_ids: set[int]) 
         .all()
     )
     bug_ids = {row.object_id for row in rows if row.object_id not in current_bug_ids}
+    bug_query = db.query(Bug).filter(Bug.id.in_(bug_ids))
+    if allowed_project_ids is not None:
+        bug_query = bug_query.filter(Bug.project_id.in_(allowed_project_ids))
+    visible_bugs = {bug.id: bug for bug in bug_query.all()} if bug_ids else {}
     current_iterations = {
         bug.id: bug.iteration_id
-        for bug in db.query(Bug).filter(Bug.id.in_(bug_ids), Bug.deleted == 0).all()
-    } if bug_ids else {}
+        for bug in visible_bugs.values() if not bug.deleted
+    }
     return [
         {
             "id": row.object_id,
@@ -689,7 +760,7 @@ def _historical_bugs(db: Session, iteration_id: int, current_bug_ids: set[int]) 
             "current_iteration_id": current_iterations.get(row.object_id),
         }
         for row in rows
-        if row.object_id not in current_bug_ids
+        if row.object_id in bug_ids and (allowed_project_ids is None or row.object_id in visible_bugs)
     ]
 
 
@@ -821,9 +892,12 @@ def _start_iteration_record(
         payload=payload,
         actor_id=actor_id,
     )
-def _projects_to_tree(db: Session, root_project_ids: list[int]) -> list[dict]:
+def _projects_to_tree(
+    db: Session, project_ids: list[int], allowed_project_ids: set[int] | None
+) -> list[dict]:
+    root_project_ids = _top_level_project_ids(db, project_ids, allowed_project_ids)
     roots = db.query(Project).filter(Project.deleted == 0, Project.id.in_(root_project_ids)).order_by(Project.id.asc()).all()
-    return [_project_node(db, project) for project in roots]
+    return [_project_node(db, project, allowed_project_ids) for project in roots]
 
 
 def _merge_detail_project_ids(project_ids: list[int], *item_groups) -> list[int]:
@@ -835,7 +909,9 @@ def _merge_detail_project_ids(project_ids: list[int], *item_groups) -> list[int]
     return sorted(result)
 
 
-def _top_level_project_ids(db: Session, project_ids: list[int]) -> list[int]:
+def _top_level_project_ids(
+    db: Session, project_ids: list[int], allowed_project_ids: set[int] | None
+) -> list[int]:
     project_id_set = set(project_ids)
     result = []
     for project_id in project_ids:
@@ -843,7 +919,7 @@ def _top_level_project_ids(db: Session, project_ids: list[int]) -> list[int]:
         parent_id = project.parent_id if project else None
         covered_by_ancestor = False
         visited = set()
-        while parent_id:
+        while parent_id and (allowed_project_ids is None or parent_id in allowed_project_ids):
             if parent_id in project_id_set:
                 covered_by_ancestor = True
                 break
@@ -857,14 +933,20 @@ def _top_level_project_ids(db: Session, project_ids: list[int]) -> list[int]:
     return result
 
 
-def _project_node(db: Session, project: Project) -> dict:
-    children = db.query(Project).filter(Project.deleted == 0, Project.parent_id == project.id).order_by(Project.id.asc()).all()
+def _project_node(db: Session, project: Project, allowed_project_ids: set[int] | None) -> dict:
+    query = db.query(Project).filter(Project.deleted == 0, Project.parent_id == project.id)
+    if allowed_project_ids is not None:
+        query = query.filter(Project.id.in_(allowed_project_ids))
+    children = query.order_by(Project.id.asc()).all()
+    parent_id = project.parent_id
+    if allowed_project_ids is not None and parent_id not in allowed_project_ids:
+        parent_id = None
     return {
         "id": project.id,
         "name": project.name,
-        "parent_id": project.parent_id,
+        "parent_id": parent_id,
         "owner_id": project.owner_id,
-        "children": [_project_node(db, child) for child in children],
+        "children": [_project_node(db, child, allowed_project_ids) for child in children],
     }
 
 

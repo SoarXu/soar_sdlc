@@ -12,6 +12,7 @@ from app.models.requirement import Requirement
 from app.models.test_case import TestCase
 from app.models.test_case_execution import TestCaseExecutionLog
 from app.models.test_run import TestRun
+from app.models.user import User
 from app.services.lifecycle_service import project_lifecycle_phase, requirement_lifecycle_phase
 from app.services.bug_service import _ensure_iteration_can_accept_bug
 from app.services.iteration_service import ensure_iteration_assignment_mutable
@@ -21,7 +22,7 @@ from app.services.task_service import linked_task_summaries
 from app.services.user_service import user_display_name
 from app.services.work_item_iteration_history_service import move_work_item_to_iteration
 from app.services.workflow_state_service import initial_work_item_workflow_values
-from app.services.project_permission_service import visible_project_ids
+from app.services.project_permission_service import ensure_test_case_execute_permission, visible_project_ids
 from app.services.test_case_execution_service import sync_latest_execution
 from app.views.test_case_view import BugFromTestCaseRequest, TestCaseCreate, TestCaseExecutionCreate, TestCaseExecutionRead, TestCaseUpdate
 
@@ -152,9 +153,11 @@ def create_bug_from_test_case(
     db: Session,
     test_case_id: int,
     payload: BugFromTestCaseRequest,
-    actor_id: int | None = None,
+    actor: User | None,
 ) -> Bug:
     test_case = _get_active_test_case(db, test_case_id)
+    ensure_test_case_execute_permission(db, test_case.project_id, actor)
+    actor_id = actor.id
     source_context = (test_case.project_id, test_case.requirement_id, test_case.iteration_id)
     latest_execution = (
         db.query(TestCaseExecutionLog)
@@ -175,6 +178,8 @@ def create_bug_from_test_case(
     project_id = requirement.project_id if requirement else test_case.project_id
     if not project_id:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="用例未关联项目，无法提交 Bug")
+    if project_id != test_case.project_id:
+        ensure_test_case_execute_permission(db, project_id, actor)
 
     inherited_iteration_id = resolve_work_item_iteration(
         db,

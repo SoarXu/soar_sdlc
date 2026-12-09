@@ -19,12 +19,13 @@ def get_password_hash(password: str) -> str:
     return pwd_context.hash(password)
 
 
-def create_access_token(subject: str, expires_minutes: int | None = None) -> str:
-    expires_delta = timedelta(
-        minutes=settings.access_token_expire_minutes if expires_minutes is None else expires_minutes
-    )
-    expire = datetime.now(timezone.utc) + expires_delta
-    payload = {"sub": subject, "exp": expire}
+def create_access_token(subject: str, expires_minutes: int | None = None, *, expires_at: int | None = None) -> str:
+    if expires_at is None:
+        expire = datetime.now(timezone.utc) + timedelta(
+            minutes=settings.access_token_expire_minutes if expires_minutes is None else expires_minutes
+        )
+        expires_at = int(expire.timestamp())
+    payload = {"sub": subject, "exp": expires_at}
     return jwt.encode(payload, settings.secret_key, algorithm=ALGORITHM)
 
 

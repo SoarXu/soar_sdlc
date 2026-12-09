@@ -1,7 +1,7 @@
-from fastapi import APIRouter, Depends, Response, status
+from fastapi import APIRouter, Depends, Query, Response, status
 from sqlalchemy.orm import Session
 
-from app.core.auth_dependencies import get_optional_current_user
+from app.core.auth_dependencies import get_current_user, get_optional_current_user
 from app.db.session import get_db
 from app.models.test_run import TestRun, TestRunCase
 from app.models.user import User
@@ -159,8 +159,12 @@ def patch_test_run_case(
 
 
 @router.get("/test-run-cases", response_model=list[TestRunCaseRead])
-def get_test_run_cases(db: Session = Depends(get_db)):
-    return list_test_run_cases(db)
+def get_test_run_cases(
+    test_run_id: int | None = Query(None, gt=0),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    return list_test_run_cases(db, current_user, test_run_id=test_run_id)
 
 
 @router.post("/test-run-cases/{run_case_id}/bugs", response_model=BugRead)

@@ -26,6 +26,7 @@ from app.services.iteration_service import ensure_iteration_assignment_mutable
 from app.services.project_permission_service import (
     can_admin_action,
     ensure_authenticated,
+    ensure_work_item_create_permission,
     ensure_workflow_fields_not_updated,
     is_project_member,
     visible_project_ids,
@@ -94,23 +95,29 @@ def list_task_children(db: Session, task_id: int, page: int, page_size: int) -> 
     return {"items": children, "total": total, "page": page, "page_size": page_size}
 
 
-def create_task(db: Session, payload: TaskCreate, actor_id: int | None = None) -> Task:
+def create_task(db: Session, payload: TaskCreate, actor: User | None) -> Task:
+    ensure_authenticated(actor)
     data = payload.model_dump()
     primary_component_id = data.pop("primary_component_id", None)
     related_component_ids = data.pop("related_component_ids", [])
     parent = None
     if data.get("parent_task_id") is not None:
         parent = get_locked_active_task(db, data["parent_task_id"])
+        ensure_work_item_create_permission(db, parent.project_id, actor)
         validate_child_parent(parent)
         data["project_id"] = parent.project_id
         data["requirement_id"] = parent.requirement_id
         data["iteration_id"] = parent.iteration_id
+    else:
+        ensure_work_item_create_permission(db, data["project_id"], actor)
     requirement = None
     if data.get("requirement_id"):
         requirement = db.query(Requirement).filter(
             Requirement.id == data["requirement_id"], Requirement.deleted == 0
         ).first()
         if requirement:
+            if requirement.project_id != data["project_id"]:
+                ensure_work_item_create_permission(db, requirement.project_id, actor)
             data["iteration_id"] = requirement.iteration_id
     if not requirement and parent is None:
         data["iteration_id"] = resolve_work_item_iteration(
@@ -125,7 +132,7 @@ def create_task(db: Session, payload: TaskCreate, actor_id: int | None = None) -
     ensure_iteration_assignment_mutable(db, None, data.get("iteration_id"))
     _ensure_task_iteration_scope(db, data.get("project_id"), data.get("iteration_id"))
     data["task_type"] = _resolved_task_type(data.get("task_type"), data.get("requirement_id"))
-    data["creator_id"] = actor_id
+    data["creator_id"] = actor.id
     data["lifecycle_phase"] = (
         requirement_lifecycle_phase(db, data.get("requirement_id"))
         or project_lifecycle_phase(db, data.get("project_id"))
@@ -148,7 +155,7 @@ def create_task(db: Session, payload: TaskCreate, actor_id: int | None = None) -
         db, "task", task.id, task.project_id, primary_component_id, related_component_ids
     )
     if task.iteration_id:
-        move_work_item_to_iteration(db, task, task.iteration_id, actor_id=actor_id, reason="created")
+        move_work_item_to_iteration(db, task, task.iteration_id, actor_id=actor.id, reason="created")
     db.commit()
     db.refresh(task)
     attach_work_item_components(db, "task", task)
@@ -283,7 +290,9 @@ def linked_task_summaries(db: Session, source_type: str, source_id: int) -> list
     ]
 
 
-def update_task(db: Session, task_id: int, payload: TaskUpdate, actor_id: int | None = None) -> Task:
+def update_task(db: Session, task_id: int, payload: TaskUpdate, actor: User | None) -> Task:
+    ensure_authenticated(actor)
+    actor_id = actor.id
     task = _get_active_task(db, task_id)
     ensure_iteration_assignment_mutable(db, task.iteration_id, task.iteration_id)
     ensure_work_item_action(db, task, actor_id, "task")
@@ -316,6 +325,8 @@ def update_task(db: Session, task_id: int, payload: TaskUpdate, actor_id: int | 
             )
         data["iteration_id"] = requirement.iteration_id
         should_resolve_iteration = True
+    if target_project_id != task.project_id:
+        ensure_work_item_create_permission(db, target_project_id, actor)
     if should_resolve_iteration:
         source_iteration_id = None
         if requirement:

@@ -1,3 +1,4 @@
+import { toRaw } from 'vue'
 import { WORKFLOW_LAYOUT } from './workflowAutoLayout.js'
 import { WORKFLOW_NODE_HEIGHT, WORKFLOW_NODE_WIDTH } from './workflowManualRoute.js'
 
@@ -23,9 +24,7 @@ const ELK_LAYOUT_OPTIONS = Object.freeze({
 })
 
 let layoutRequestId = 0
-let workerRequestId = 0
-let elkWorker = null
-const workerRequests = new Map()
+let elk = null
 
 export function createWorkflowElkGraph(states, transitions, initialStateId) {
   const activeStates = states.filter((state) => state.enabled !== false)
@@ -92,7 +91,7 @@ export function convertWorkflowElkResult(result, states, transitions) {
     if (!node || !finiteNumber(node.x) || !finiteNumber(node.y)) {
       throw new Error('Invalid ELK layout result')
     }
-    return { ...structuredClone(state), x: node.x, y: node.y }
+    return { ...structuredClone(toRaw(state)), x: Math.round(node.x), y: Math.round(node.y) }
   })
   const positionedById = new Map(positionedActiveStates.map((state) => [state.id, state]))
   const activeBottom = positionedActiveStates.length
@@ -107,7 +106,7 @@ export function convertWorkflowElkResult(result, states, transitions) {
     const column = disabledIndex % DISABLED_COLUMNS
     disabledIndex += 1
     return {
-      ...structuredClone(state),
+      ...structuredClone(toRaw(state)),
       x: WORKFLOW_LAYOUT.marginX + column * WORKFLOW_LAYOUT.layerGap,
       y: disabledTop + row * (WORKFLOW_NODE_HEIGHT + WORKFLOW_LAYOUT.rowClearance)
     }
@@ -116,7 +115,7 @@ export function convertWorkflowElkResult(result, states, transitions) {
   const resultEdges = new Map(result.edges.map((edge) => [edge.id, edge]))
 
   const convertedTransitions = transitions.map((transition, index) => {
-    const clone = structuredClone(transition)
+    const clone = structuredClone(toRaw(transition))
     clone.diagram_config = null
     if (
       transition.from_state_id === transition.to_state_id ||
@@ -181,7 +180,7 @@ function normalizeOrthogonalPoints(points) {
   const normalized = []
   for (const point of points) {
     if (!finitePoint(point)) return []
-    const next = { x: point.x, y: point.y }
+    const next = { x: Math.round(point.x), y: Math.round(point.y) }
     const previous = normalized.at(-1)
     if (previous && previous.x === next.x && previous.y === next.y) continue
     normalized.push(next)
@@ -237,36 +236,15 @@ function elkEdgeId(index) {
   return `edge/${index}`
 }
 
-function layoutInWorker(graph) {
-  const worker = getElkWorker()
-  const requestId = ++workerRequestId
-  return new Promise((resolve, reject) => {
-    workerRequests.set(requestId, { resolve, reject })
-    worker.postMessage({ requestId, graph })
-  })
-}
-
-function getElkWorker() {
-  if (elkWorker) return elkWorker
-  if (typeof Worker === 'undefined') throw new Error('ELK worker is unavailable')
-  elkWorker = new Worker(new URL('../workers/workflowElk.worker.js', import.meta.url), {
-    type: 'module'
-  })
-  elkWorker.onmessage = ({ data }) => {
-    const pending = workerRequests.get(data?.requestId)
-    if (!pending) return
-    workerRequests.delete(data.requestId)
-    if (data.error) pending.reject(new Error(data.error))
-    else pending.resolve(data.result)
+async function layoutInWorker(graph) {
+  if (!elk) {
+    const [{ default: ELK }, { default: workerUrl }] = await Promise.all([
+      import('elkjs/lib/elk-api.js'),
+      import('elkjs/lib/elk-worker.min.js?url')
+    ])
+    elk ??= new ELK({ workerUrl })
   }
-  elkWorker.onerror = (event) => {
-    const error = new Error(event?.message || 'ELK worker failed')
-    workerRequests.forEach(({ reject }) => reject(error))
-    workerRequests.clear()
-    elkWorker?.terminate()
-    elkWorker = null
-  }
-  return elkWorker
+  return elk.layout(graph)
 }
 
 function withTimeout(promise, timeoutMs) {

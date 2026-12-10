@@ -401,6 +401,23 @@ const transitionKey = (transition) => transition.id
 
 {
   const states = [
+    { id: 'target', x: 40, y: 100 },
+    { id: 'source', x: 360, y: 100 }
+  ]
+  const transitions = [
+    { id: 'local-return', from_state_id: 'source', to_state_id: 'target' }
+  ]
+  const [baseline] = buildWorkflowEdgeViews(states, transitions, transitionKey)
+  const [withDistantNode] = buildWorkflowEdgeViews([
+    ...states,
+    { id: 'distant', x: 900, y: 650 }
+  ], transitions, transitionKey)
+
+  assert.deepEqual(withDistantNode.points, baseline.points)
+}
+
+{
+  const states = [
     { id: 'source', x: 40, y: 100 },
     { id: 'target', x: 360, y: 500 }
   ]

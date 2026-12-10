@@ -123,7 +123,7 @@ const clampCurrentViewportBody = functionBody('clampCurrentViewport', 'stopDrag'
 assert.match(source, /function clampCurrentViewport\(nextCanvas = canvasSize\.value\)/)
 assert.match(
   clampCurrentViewportBody,
-  /const next = clampViewport\(\{ x: viewportOffset\.x, y: viewportOffset\.y \}, nextCanvas, viewportSize\)/
+  /const next = clampViewport\(viewportOffset, scaledCanvasBounds\(nextCanvas\), viewportSize\)/
 )
 assert.match(clampCurrentViewportBody, /viewportOffset\.x = next\.x[\s\S]*viewportOffset\.y = next\.y/)
 

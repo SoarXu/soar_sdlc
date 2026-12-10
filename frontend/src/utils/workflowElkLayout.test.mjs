@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { reactive } from 'vue'
 
 import {
   createWorkflowElkGraph,
@@ -132,6 +133,20 @@ assert.equal(firstNodeId, graph.children[0].id)
 assert.equal(secondNodeId, graph.children[1].id)
 assert.equal(firstEdgeId, graph.edges[0].id)
 
+const fractionalResult = structuredClone(elkResult)
+fractionalResult.children[0].y += 0.5
+fractionalResult.children[1].y += 0.5
+const section = fractionalResult.edges[0].sections[0]
+for (const point of [section.startPoint, ...section.bendPoints, section.endPoint]) {
+  point.y += 0.5
+}
+const rounded = convertWorkflowElkResult(fractionalResult, states, transitions)
+assert.equal(rounded.states[0].y, 81)
+assert.equal(rounded.states[1].y, 81)
+assert.deepEqual(rounded.transitions[0].diagram_config.waypoints,
+  converted.transitions[0].diagram_config.waypoints.map(({ x, y }) => ({ x, y: y + 1 }))
+)
+
 const tooManyBends = []
 let point = { x: 198, y: 101 }
 for (let index = 0; index < 34; index += 1) {
@@ -161,6 +176,19 @@ const layoutResult = await layoutWorkflowWithElk(states, transitions, 1, {
 })
 assert.deepEqual(receivedGraph, graph)
 assert.deepEqual(layoutResult, converted)
+
+const reactiveResult = await layoutWorkflowWithElk(reactive(states), reactive(transitions), 1, {
+  layout: async () => elkResult
+})
+assert.deepEqual(reactiveResult, converted)
+assert.deepEqual(
+  reactiveResult.states.map(({ x, y, ...state }) => state),
+  statesSnapshot.map(({ x, y, ...state }) => state)
+)
+assert.deepEqual(
+  reactiveResult.transitions.map(({ diagram_config, ...transition }) => transition),
+  transitionsSnapshot.map(({ diagram_config, ...transition }) => transition)
+)
 
 await assert.rejects(
   layoutWorkflowWithElk(states, transitions, 1, { layout: async () => ({ id: 'invalid' }) }),

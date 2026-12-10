@@ -1,4 +1,10 @@
 import assert from 'node:assert/strict'
+import { zoomViewportAtCenter } from './workflowViewport.js'
+
+assert.deepEqual(
+  zoomViewportAtCenter({ x: -100, y: -50 }, 1, 2, { width: 980, height: 540 }),
+  { x: -690, y: -370 }
+)
 import { layoutWorkflowNodes } from './workflowAutoLayout.js'
 import { buildWorkflowEdgeViews } from './workflowEdgePath.js'
 import {

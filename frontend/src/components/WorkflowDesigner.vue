@@ -25,6 +25,11 @@
         <el-button size="small" @click="addState">新增状态</el-button>
         <el-button size="small" :loading="loading" @click="organizeLayout">整理布局</el-button>
         <el-button size="small" @click="fitToContent">适应视图</el-button>
+        <el-button-group aria-label="画布缩放">
+          <el-button size="small" aria-label="缩小画布" :disabled="zoomPercent <= 25" @click="changeZoom(-25)">−</el-button>
+          <el-button size="small" aria-label="恢复画布缩放" @click="setZoom(100)">{{ zoomPercent }}%</el-button>
+          <el-button size="small" aria-label="放大画布" :disabled="zoomPercent >= 200" @click="changeZoom(25)">+</el-button>
+        </el-button-group>
         <el-button size="small" @click="resetViewport">回到原点</el-button>
         <el-button size="small" :loading="loading" @click="applyTemplate">套用模板</el-button>
         <el-button size="small" type="primary" :loading="saving" @click="saveGraph">保存流程图</el-button>
@@ -58,7 +63,7 @@
               <path d="M 0 0 L 10 5 L 0 10 z" fill="#94a3b8" />
             </marker>
           </defs>
-          <g :transform="`translate(${viewportOffset.x}, ${viewportOffset.y})`">
+          <g :transform="`translate(${viewportOffset.x}, ${viewportOffset.y}) scale(${viewportZoom})`">
             <g
               v-for="edge in transitionViews"
               :key="edge.key"
@@ -257,7 +262,8 @@ import {
   applyPanDelta,
   clampViewport,
   fitViewportToNodes,
-  workflowCanvasSize
+  workflowCanvasSize,
+  zoomViewportAtCenter
 } from '../utils/workflowViewport'
 import { actionErrorMessage } from '../utils/permissions'
 
@@ -326,6 +332,8 @@ const canvasRenderedSize = reactive({ ...viewportSize })
 const activeNodeActionStateId = ref(null)
 const activeNodeActionAnchor = reactive({ left: 0, top: 0, bottom: 0 })
 const viewportOffset = reactive({ x: 0, y: 0 })
+const zoomPercent = ref(100)
+const viewportZoom = computed(() => zoomPercent.value / 100)
 let workflowDiscardResolver = null
 const dragging = reactive({
   state: null,
@@ -517,7 +525,8 @@ async function organizeLayout() {
     states.value = result.states
     transitions.value = result.transitions
     fitToContent()
-  } catch {
+  } catch (error) {
+    console.error('Workflow layout failed', error)
     ElMessage.error('整理布局失败，当前流程图未更改')
   } finally {
     loading.value = false
@@ -944,12 +953,12 @@ function onDesignerKeydown(event) {
 
 function eventToCanvasPoint(event) {
   const bounds = workflowSvgElement.value.getBoundingClientRect()
-  const scale = Math.min(bounds.width / viewportSize.width, bounds.height / viewportSize.height) || 1
+  const scale = svgViewportScale(bounds)
   const offsetX = (bounds.width - viewportSize.width * scale) / 2
   const offsetY = (bounds.height - viewportSize.height * scale) / 2
   return {
-    x: (event.clientX - bounds.left - offsetX) / scale - viewportOffset.x,
-    y: (event.clientY - bounds.top - offsetY) / scale - viewportOffset.y
+    x: ((event.clientX - bounds.left - offsetX) / scale - viewportOffset.x) / viewportZoom.value,
+    y: ((event.clientY - bounds.top - offsetY) / scale - viewportOffset.y) / viewportZoom.value
   }
 }
 
@@ -988,8 +997,9 @@ function onDrag(event) {
 function flushNodeDrag() {
   dragging.frame = 0
   if (!dragging.state) return
-  const x = Math.max(20, Math.min(canvasSize.value.right - 140, dragging.originX + dragging.pendingX - dragging.startX))
-  const y = Math.max(20, Math.min(canvasSize.value.bottom - 70, dragging.originY + dragging.pendingY - dragging.startY))
+  const scale = svgViewportScale() * viewportZoom.value
+  const x = Math.max(20, Math.min(Math.floor(canvasSize.value.right - 140), Math.round(dragging.originX + (dragging.pendingX - dragging.startX) / scale)))
+  const y = Math.max(20, Math.min(Math.floor(canvasSize.value.bottom - 70), Math.round(dragging.originY + (dragging.pendingY - dragging.startY) / scale)))
   dragFrame.value = createWorkflowDragFrame(
     states.value,
     canvasProjection.value.routedTransitions,
@@ -1000,7 +1010,7 @@ function flushNodeDrag() {
 }
 
 function clampCurrentViewport(nextCanvas = canvasSize.value) {
-  const next = clampViewport({ x: viewportOffset.x, y: viewportOffset.y }, nextCanvas, viewportSize)
+  const next = clampViewport(viewportOffset, scaledCanvasBounds(nextCanvas), viewportSize)
   viewportOffset.x = next.x
   viewportOffset.y = next.y
 }
@@ -1052,10 +1062,15 @@ function startViewportDrag(event) {
 
 function onViewportDrag(event) {
   if (!viewportDrag.active || dragging.state) return
+  const scale = svgViewportScale()
+  const delta = {
+    dx: (event.clientX - viewportDrag.startX) / scale,
+    dy: (event.clientY - viewportDrag.startY) / scale
+  }
   const next = applyPanDelta(
     { x: viewportDrag.originX, y: viewportDrag.originY },
-    { dx: event.clientX - viewportDrag.startX, dy: event.clientY - viewportDrag.startY },
-    canvasSize.value,
+    delta,
+    scaledCanvasBounds(canvasSize.value),
     viewportSize
   )
   viewportOffset.x = next.x
@@ -1067,15 +1082,37 @@ function stopViewportDrag() {
 }
 
 function fitToContent() {
+  zoomPercent.value = 100
   const next = fitViewportToNodes(states.value, canvasSize.value, viewportSize, fullTransitionViews.value)
   viewportOffset.x = next.x
   viewportOffset.y = next.y
 }
 
 function resetViewport() {
+  zoomPercent.value = 100
   const next = clampViewport({ x: 0, y: 0 }, canvasSize.value, viewportSize)
   viewportOffset.x = next.x
   viewportOffset.y = next.y
+}
+
+function svgViewportScale(bounds = workflowSvgElement.value.getBoundingClientRect()) {
+  return Math.min(bounds.width / viewportSize.width, bounds.height / viewportSize.height) || 1
+}
+
+function scaledCanvasBounds({ left, top, right, bottom }) {
+  const zoom = viewportZoom.value
+  return { left: left * zoom, top: top * zoom, right: right * zoom, bottom: bottom * zoom }
+}
+
+function changeZoom(step) {
+  setZoom(Math.min(200, Math.max(25, zoomPercent.value + step)))
+}
+
+function setZoom(percent) {
+  if (dragging.state || viewportDrag.active || routeDrag.kind) return
+  const offset = zoomViewportAtCenter(viewportOffset, viewportZoom.value, percent / 100, viewportSize)
+  zoomPercent.value = percent
+  Object.assign(viewportOffset, offset)
 }
 
 function isSelectedState(state) {

@@ -1017,8 +1017,8 @@ function normalizeOrthogonalPoints(points) {
 function buildBackwardView(from, to, states, maximumNodeBottom, laneIndex, reservations) {
   const start = anchorPoint(from, 'bottom')
   const end = anchorPoint(to, 'bottom')
-  const trackY = Math.max(maximumNodeBottom, start.y, end.y) +
-    (laneIndex + 1) * BACKWARD_LANE_GAP
+  const laneOffset = (laneIndex + 1) * BACKWARD_LANE_GAP
+  const trackY = Math.max(maximumNodeBottom, start.y, end.y) + laneOffset
   const rectangles = states
     .filter((state) => state !== from && state !== to)
     .map((state) => expandedRectangle(state, OBSTACLE_CLEARANCE))
@@ -1029,6 +1029,12 @@ function buildBackwardView(from, to, states, maximumNodeBottom, laneIndex, reser
   const routingBounds = states
     .filter((state) => state !== from && state !== to)
     .map((state) => expandedRectangle(state, OBSTACLE_CLEARANCE + CORNER_RADIUS))
+  const localBottom = rectangles.reduce((bottom, rectangle) => (
+    rectangle.right >= end.x && rectangle.left <= start.x
+      ? Math.max(bottom, rectangle.bottom - OBSTACLE_CLEARANCE)
+      : bottom
+  ), Math.max(start.y, end.y))
+  const localTrackY = localBottom + laneOffset
   const leftChannel = routingBounds.length
     ? Math.min(...routingBounds.map((rectangle) => rectangle.left)) - 1
     : Math.min(start.x, end.x) - PARALLEL_LANE_GAP
@@ -1047,6 +1053,11 @@ function buildBackwardView(from, to, states, maximumNodeBottom, laneIndex, reser
     backwardRoutePoints(start, end, channels[0], channels[1], trackY),
     backwardRoutePoints(start, end, channels[1], channels[0], trackY)
   ]
+  if (localTrackY < trackY) {
+    const localRoute = backwardRoutePoints(start, end, start.x, end.x, localTrackY)
+    const localView = firstClearRouteView([localRoute], rectangles, labelBounds, reservations)
+    if (localView) return localView.view
+  }
   const clearView = firstClearRouteView(candidates, rectangles, labelBounds, reservations)
   if (clearView) return clearView.view
 

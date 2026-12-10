@@ -1,6 +1,14 @@
 const NODE_WIDTH = 118
 const NODE_HEIGHT = 42
 
+export function zoomViewportAtCenter(offset, currentZoom, nextZoom, viewport) {
+  const ratio = nextZoom / currentZoom
+  return {
+    x: viewport.width / 2 + (offset.x - viewport.width / 2) * ratio,
+    y: viewport.height / 2 + (offset.y - viewport.height / 2) * ratio
+  }
+}
+
 export function workflowCanvasSize(
   nodes,
   minimumCanvas = { width: 2400, height: 1400 },

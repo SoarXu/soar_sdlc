@@ -12,11 +12,13 @@ from app.models.user import User
 from app.models.workflow_definition import WorkflowTransition
 from app.services import workflow_runtime_service
 from app.services.default_workflow_template_service import reconcile_legacy_review_handler
+from app.services.review_commit_service import attach_commit, reviews_for_commits, round_commit_ids, sync_commit_reviews
 from app.views.workflow_runtime_view import WorkflowTransitionExecuteRequest
 
 
 MODEL_BY_TYPE = {"requirement": Requirement, "task": Task, "bug": Bug}
 DEVELOPMENT_STATE_NAMES = {"处理中", "修复中"}
+_UNSPECIFIED = object()
 
 
 def trigger_linked_work_item_reviews(
@@ -25,9 +27,12 @@ def trigger_linked_work_item_reviews(
     links: list[dict[str, int | str]],
 ) -> list[WorkItemReviewRound]:
     result = []
+    previous = reviews_for_commits(db, [commit.id]).get(commit.id, {})
     for link in links:
         object_type = str(link["object_type"])
         object_id = int(link["object_id"])
+        if (object_type, object_id) in previous:
+            continue
         item = _get_item(db, object_type, object_id)
         if not item:
             continue
@@ -55,8 +60,7 @@ def submit_work_item_review(
     active_round = _active_round(db, object_type, object_id)
     if active_round:
         if commit is not None:
-            active_round.latest_commit_id = commit.id
-            db.flush()
+            attach_commit(db, active_round, commit.id)
         return active_round
 
     transition = _submit_review_transition(db, item)
@@ -97,6 +101,8 @@ def submit_work_item_review(
         )
         db.add(review_round)
         db.flush()
+        if commit is not None:
+            attach_commit(db, review_round, commit.id)
     return review_round
 
 
@@ -106,10 +112,15 @@ def decide_review_round(
     decision: str,
     remark: str | None,
     actor: User | None,
+    *,
+    expected_commit_id: int | None | object = _UNSPECIFIED,
 ) -> WorkItemReviewRound:
-    review_round = db.query(WorkItemReviewRound).filter(WorkItemReviewRound.id == review_round_id).with_for_update().first()
+    review_round = db.get(WorkItemReviewRound, review_round_id)
     if not review_round:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="未找到工作项评审记录")
+    # Match the item -> round lock order used when attaching a new Git commit.
+    item = _get_item(db, review_round.object_type, review_round.object_id)
+    db.refresh(review_round, with_for_update=True)
     if review_round.status != "open":
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="该工作项评审已完成")
     if decision not in {"approve", "reject"}:
@@ -117,12 +128,13 @@ def decide_review_round(
     if decision == "reject" and not (remark or "").strip():
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="评审不通过时必须填写原因")
 
-    item = _get_item(db, review_round.object_type, review_round.object_id)
     if not item:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="未找到被评审的工作项")
     action_key = "approve_review" if decision == "approve" else "reject_review"
     if not _can_review(db, review_round.object_type, item, actor, action_key=action_key):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="仅具有当前工作流对应评审权限的用户可以进行代码评审")
+    if expected_commit_id is not _UNSPECIFIED and review_round.latest_commit_id != expected_commit_id:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="评审期间有新提交，请重新打开评审查看最新代码")
     transition = (
         db.query(WorkflowTransition)
         .filter(
@@ -148,6 +160,7 @@ def decide_review_round(
     review_round.decision_by_id = actor.id
     review_round.decision_at = datetime.now()
     review_round.remark = remark
+    sync_commit_reviews(db, review_round, item.project_id)
     db.commit()
     db.refresh(review_round)
     return review_round
@@ -186,17 +199,17 @@ def get_review_context(
         if not _can_review(db, object_type, item, actor):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="仅具有当前工作流评审权限的用户可以查看代码评审")
 
-    commit = None
-    if review_round.latest_commit_id:
-        commit = (
-            db.query(DevopsCommit)
-            .filter(DevopsCommit.id == review_round.latest_commit_id, DevopsCommit.deleted == 0)
-            .first()
-        )
+    ids = round_commit_ids(db, review_round)
+    by_id = {
+        row.id: row
+        for row in db.query(DevopsCommit).filter(DevopsCommit.id.in_(ids), DevopsCommit.deleted == 0)
+    } if ids else {}
+    commit = by_id.get(review_round.latest_commit_id)
     diff_text = commit.diff_text if commit else None
     diff_json = commit.diff_json if commit else None
     return {
         "review_round": review_round,
+        "commits": [by_id[commit_id] for commit_id in ids if commit_id in by_id],
         "commit": commit,
         "diff_text": diff_text,
         "diff_json": diff_json,

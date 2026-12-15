@@ -159,6 +159,20 @@ class WorkItemReviewRound(Base):
     )
 
 
+class WorkItemReviewCommit(Base):
+    __tablename__ = "work_item_review_commits"
+    __table_args__ = (
+        UniqueConstraint("review_round_id", "commit_id", name="uk_work_item_review_commit"),
+        Index("ix_work_item_review_commit_round", "review_round_id"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    review_round_id: Mapped[int] = mapped_column(BigInteger)
+    commit_id: Mapped[int] = mapped_column(BigInteger)
+    sort_order: Mapped[int] = mapped_column(Integer)
+    create_time: Mapped[datetime] = mapped_column(DateTime, server_default=text("CURRENT_TIMESTAMP"))
+
+
 class DevopsJenkinsBuild(Base):
     __tablename__ = "devops_jenkins_builds"
     __table_args__ = (UniqueConstraint("job_id", "build_number", name="uk_devops_jenkins_build"),)

@@ -24,6 +24,15 @@ export function fetchDevopsRepositories() {
   return http.get('/devops/repositories')
 }
 
+export const devopsCapabilities = () => http.get('/devops/capabilities')
+export const repositoryLinks = params => http.get('/devops/repository-links', { params })
+export const discoverRepositories = (id, page) => http.get(`/devops/git-platforms/${id}/repositories`, { params: { page } })
+export const connectRepository = data => http.post('/devops/repository-links', data, { timeout: 30000 })
+export const configureRepository = (id, data) => http.patch(`/devops/repository-links/${id}`, data)
+export const installRepositoryHook = (id, data) => http.post(`/devops/repository-links/${id}/install-hook`, data, { timeout: 20000 })
+export const syncRepository = (id, data) => http.post(`/devops/repository-links/${id}/sync`, data, { timeout: 125000 })
+export const fetchCommitDiff = id => http.post(`/devops/commits/${id}/fetch-diff`, null, { timeout: 15000 })
+
 export function createDevopsRepository(data) {
   return http.post('/devops/repositories', data)
 }
@@ -44,8 +53,32 @@ export function fetchJenkinsBuilds(params = {}) {
   return http.get('/devops/jenkins-builds', { params })
 }
 
-export function createJenkinsBuild(data) {
-  return http.post('/devops/jenkins-builds', data)
+export function fetchJenkinsConnections() {
+  return http.get('/devops/jenkins-connections')
+}
+
+export function saveJenkinsConnection(id, data) {
+  return id ? http.put(`/devops/jenkins-connections/${id}`, data) : http.post('/devops/jenkins-connections', data)
+}
+
+export function testJenkinsConnection(id) {
+  return http.post(`/devops/jenkins-connections/${id}/test`, null, { timeout: 15000 })
+}
+
+export function deleteJenkinsConnection(id) {
+  return http.delete(`/devops/jenkins-connections/${id}`)
+}
+
+export function fetchRemoteJenkinsJobs(id) {
+  return http.get(`/devops/jenkins-connections/${id}/jobs`, { timeout: 30000 })
+}
+
+export function triggerJenkinsJob(id) {
+  return http.post(`/devops/jenkins-jobs/${id}/build`, null, { timeout: 15000 })
+}
+
+export function syncJenkinsJob(id) {
+  return http.post(`/devops/jenkins-jobs/${id}/sync`, null, { timeout: 30000 })
 }
 
 export function createJenkinsJob(data) {
@@ -72,20 +105,12 @@ export function ingestDevopsCommit(data) {
   return http.post('/devops/commits', data)
 }
 
-export function markDevopsCommitReviewed(id, data) {
-  return http.post(`/devops/commits/${id}/reviewed`, data)
-}
-
-export function fetchCodeReviewTasks(params = {}) {
-  return http.get('/devops/review-tasks', { params })
-}
-
 export function fetchWorkItemReviews() {
   return http.get('/devops/work-item-reviews')
 }
 
-export function submitWorkItemReview(objectType, objectId) {
-  return http.post(`/devops/work-item-reviews/${objectType}/${objectId}/submit`)
+export function submitWorkItemReview(objectType, objectId, commitIds) {
+  return http.post(`/devops/work-item-reviews/${objectType}/${objectId}/submit`, commitIds ? { commit_ids: commitIds } : undefined)
 }
 
 export function fetchWorkItemReviewContext(objectType, objectId) {
@@ -95,3 +120,9 @@ export function fetchWorkItemReviewContext(objectType, objectId) {
 export function decideWorkItemReview(id, data) {
   return http.post(`/devops/work-item-reviews/${id}/decision`, data)
 }
+
+
+export const repositoryEvents = id => http.get(`/devops/repository-links/${id}/events`)
+export const retryEvent = (id, event) => http.post(`/devops/repository-links/${id}/events/${event}/retry`)
+export const linkCommitItem = (id, ref) => http.post(`/devops/commits/${id}/links`, ref)
+export const unlinkCommitItem = (id, ref) => http.delete(`/devops/commits/${id}/links/${ref.object_type}/${ref.object_id}`)

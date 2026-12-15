@@ -417,7 +417,7 @@ async function submitChildTask() {
 }
 
 async function loadTaskChildren() {
-  if (!task.value.id) return
+  if (!task.value.id || taskId.value !== task.value.id || route.name !== 'task-detail') return
   childTasksLoading.value = true
   try {
     const { data } = await fetchTaskChildren(taskId.value, { page: childTaskPage.value, page_size: childTaskPageSize })

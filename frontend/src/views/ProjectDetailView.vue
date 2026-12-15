@@ -9,7 +9,10 @@
           计划 {{ project.start_date || '未设置开始' }} 至 {{ projectEndDateLabel }}
         </p>
       </div>
-      <el-tag size="large">{{ project.status_name || '-' }}</el-tag>
+      <el-space wrap>
+        <router-link v-if="project.id" class="table-link" :to="{ name: 'devops', query: { module: 'delivery', tab: 'trace', projectId: project.id } }">交付追溯</router-link>
+        <el-tag size="large">{{ project.status_name || '-' }}</el-tag>
+      </el-space>
     </div>
 
     <div class="project-tabs">

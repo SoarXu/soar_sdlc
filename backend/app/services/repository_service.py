@@ -1,0 +1,248 @@
+"""Register a verified Gitea repository and ingest signed events independently of Jenkins."""
+from datetime import datetime
+import secrets
+
+from cryptography.fernet import InvalidToken
+from fastapi import HTTPException
+from sqlalchemy.exc import IntegrityError
+
+from app.core.security import SecretConfigurationError, decrypt_integration_secret, encrypt_integration_secret
+from app.models.devops import DevopsCommit, DevopsCommitLink, DevopsGitPlatformConnection, DevopsJenkinsJob, DevopsRepository
+from app.models.devops_integration import ChangeRequest, DeliveryAction, RepositoryLink
+from app.models.jenkins import JenkinsBinding
+from app.models.project import Project
+from app.services import devops_service, work_item_review_service
+from app.services.gitea_client import GiteaClient, check_branch, check_sha, repo_path, validated_root
+from app.services.project_permission_service import can_manage_project, visible_project_ids
+from app.services.repository_access import check_project, find_link, record, remote_for, require_link
+from app.services.review_commit_service import attach_commit, reviews_for_commits, round_commit_ids
+from app.views.devops_view import DevopsCommitIngest
+
+
+def _encrypt(secret):
+    value = secrets.token_hex(32) if secret is None else secret.get_secret_value().strip()
+    if len(value) < 8:
+        raise HTTPException(422, "Webhook 密钥至少 8 个字符")
+    try:
+        return encrypt_integration_secret(value)
+    except SecretConfigurationError:
+        raise HTTPException(503, "请先配置平台集成密钥") from None
+
+
+def _secret(link):
+    try:
+        return decrypt_integration_secret(link.secret_encrypted)
+    except (InvalidToken, SecretConfigurationError):
+        raise HTTPException(409, "无法读取 Webhook 密钥，请重新配置") from None
+
+
+def describe(db, link, actor):
+    project = db.get(Project, link.project_id)
+    return {
+        "repository_id": link.repository_id, "project_id": link.project_id, "project_name": project.name,
+        "connection_id": link.connection_id, "remote_id": link.remote_id, "full_name": link.full_name,
+        "enabled": link.enabled, "installed": bool(link.hook_id), "last_event_at": link.last_event_at,
+        "last_sync_at": link.last_sync_at, "can_manage": can_manage_project(db, link.project_id, actor),
+        "webhook_path": f"/api/v1/devops/repositories/{link.repository_id}/webhook",
+        "callback_base_url": link.callback_base_url,
+    }
+
+
+def list_links(db, actor, project_id=None):
+    query = db.query(RepositoryLink).filter(RepositoryLink.project_id.in_(visible_project_ids(db, actor)))
+    if project_id is not None:
+        query = query.filter(RepositoryLink.project_id == project_id)
+    return [describe(db, row, actor) for row in query.order_by(RepositoryLink.id.desc())]
+
+
+def create_link(db, actor, data):
+    check_project(db, data.project_id, actor, manage=True)
+    callback = validated_root(data.install_hook.base_url) if data.install_hook else None
+    connection = db.query(DevopsGitPlatformConnection).filter_by(id=data.connection_id).with_for_update().first()
+    remote = GiteaClient(connection).repository(data.remote_id)
+    if remote["archived"]:
+        raise HTTPException(409, "不能接入已归档仓库")
+    if db.query(RepositoryLink.id).filter_by(connection_id=connection.id, remote_id=data.remote_id).first():
+        raise HTTPException(409, "此远端仓库已有项目关联")
+    if data.repository_id:
+        repo = db.query(DevopsRepository).filter_by(id=data.repository_id, deleted=0).with_for_update().first()
+        if not repo or not repo.enabled:
+            raise HTTPException(404, "请先登记并启用仓库")
+        if repo.provider != "gitea" or repo.external_project_id not in (None, "", str(data.remote_id)):
+            raise HTTPException(409, "远端仓库与已有登记不匹配")
+        if repo.repository_url and repo.repository_url.rstrip("/").removesuffix(".git") != remote["repository_url"]:
+            raise HTTPException(409, "已登记的仓库地址与远端仓库不一致")
+        if find_link(db, repo.id):
+            raise HTTPException(409, "此仓库已接入")
+        conflict = (db.query(JenkinsBinding.id).join(DevopsJenkinsJob, DevopsJenkinsJob.id == JenkinsBinding.job_id)
+                    .filter(DevopsJenkinsJob.repository_id == repo.id, JenkinsBinding.project_id != data.project_id,
+                            DevopsJenkinsJob.deleted == 0).first())
+        if conflict:
+            raise HTTPException(409, "此仓库已有其他项目的 Jenkins Job")
+        linked = (db.query(DevopsCommitLink).join(DevopsCommit, DevopsCommitLink.commit_id == DevopsCommit.id)
+                  .filter(DevopsCommit.repository_id == repo.id, DevopsCommit.deleted == 0))
+        for ref in linked:
+            if not devops_service._object_exists(db, ref.object_type, ref.object_id, data.project_id):
+                raise HTTPException(409, "仓库已有其他项目的工作项记录，不能变更归属")
+    else:
+        if db.query(DevopsRepository.id).filter_by(provider="gitea", repository_url=remote["repository_url"],
+                                                   deleted=0).first():
+            raise HTTPException(409, "仓库已登记，请在该仓库上选择关联项目")
+        repo = DevopsRepository(name=remote["full_name"], provider="gitea")
+    repo.repository_url = remote["repository_url"]
+    repo.external_project_id = str(remote["id"])
+    repo.default_branch = remote["default_branch"]
+    db.add(repo)
+    db.flush()
+    link = RepositoryLink(repository_id=repo.id, connection_id=connection.id, project_id=data.project_id,
+                          remote_id=data.remote_id, full_name=remote["full_name"], created_by=actor.id,
+                          secret_encrypted=_encrypt(data.webhook_secret), callback_base_url=callback)
+    db.add(link)
+    record(db, link.project_id, repo.id, actor, "repository.link", remote_id=link.remote_id)
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(409, "该仓库已经接入") from None
+    # Commit the binding first so a failed installation can reuse the same encrypted key.
+    if data.install_hook:
+        try:
+            return install_hook(db, link.repository_id, actor, data.install_hook)
+        except HTTPException as exc:
+            db.rollback()
+            return {**describe(db, link, actor), "installation_error": exc.detail}
+    return describe(db, link, actor)
+
+
+def update_link(db, rid, actor, data):
+    link = require_link(db, rid, actor, manage=True, active=False, lock=True)
+    if data.enabled is not None:
+        link.enabled = data.enabled
+    if data.webhook_secret:
+        if not actor.is_system_admin:
+            raise HTTPException(403, "只有系统管理员可以更换 Webhook 密钥")
+        link.secret_encrypted = _encrypt(data.webhook_secret)
+        link.hook_id = None
+    record(db, link.project_id, rid, actor, "repository.configure", enabled=link.enabled,
+           secret_changed=bool(data.webhook_secret))
+    db.commit()
+    return describe(db, link, actor)
+
+
+def install_hook(db, rid, actor, data):
+    link = require_link(db, rid, actor, manage=True, lock=True)
+    base = validated_root(data.base_url)
+    if link.hook_id:
+        if base != link.callback_base_url:
+            raise HTTPException(409, "已有回调，请在 Gitea 管理原 Webhook")
+        return describe(db, link, actor)
+    link.callback_base_url = base
+    url = base + describe(db, link, actor)["webhook_path"]
+    link.hook_id = remote_for(db, link).install_hook(link.full_name, link.hook_id, url, _secret(link))
+    record(db, link.project_id, rid, actor, "repository.install_hook", hook=link.hook_id)
+    db.commit()
+    return describe(db, link, actor)
+
+
+def save_commit(db, client, link, item, branch, *, jobs=None, extra_message=""):
+    sha = check_sha(item.get("sha") or item.get("id"))
+    info = item.get("commit") or item
+    author = info.get("author") or {}
+    message = str(info.get("message") or "")
+    prior = db.query(DevopsCommit).filter_by(repository_id=link.repository_id, provider="gitea", commit_sha=sha).first()
+    if prior and prior.deleted:
+        return None
+    diff = None
+    if not prior or not prior.diff_text:
+        try:
+            diff = client.diff(link.full_name, sha)
+        except HTTPException:
+            # A temporary diff failure must not lose the push or its references.
+            pass
+    row = devops_service.ingest_commit(db, DevopsCommitIngest(
+        provider="gitea", repository_id=link.repository_id, commit_sha=sha, branch_name=branch,
+        message=message, title=(devops_service._first_line(message) or sha[:8])[:500],
+        author_name=(author.get("name") or "")[:150], author_email=(author.get("email") or "")[:255],
+        committed_at=devops_service._parse_datetime(author.get("date") or item.get("timestamp")),
+        diff_text=diff, web_url=client.base.removesuffix("/api/v1") + repo_path(link.full_name).removeprefix("/repos") + "/commit/" + sha,
+    ), binding=link, push_jobs=jobs, persist=False)
+    for ref in devops_service.resolve_commit_references(db, branch + "\n" + extra_message, project_id=link.project_id):
+        devops_service._ensure_commit_link(db, row.id, ref["object_type"], ref["object_id"])
+    db.flush()
+    return row
+
+
+def sync_commits(db, rid, actor, data):
+    link = require_link(db, rid, actor, manage=True, lock=True)
+    client = remote_for(db, link)
+    branch = check_branch(data.branch)
+    items = client.call(repo_path(link.full_name) + "/commits",
+                        params={"sha": branch, "page": data.page, "limit": data.limit})
+    if not isinstance(items, list):
+        raise HTTPException(502, "Gitea 未返回提交列表")
+    count = sum(save_commit(db, client, link, row, branch) is not None for row in reversed(items[:data.limit]))
+    link.last_sync_at = datetime.now()
+    record(db, link.project_id, rid, actor, "repository.sync", branch=branch, count=count)
+    db.commit()
+    return {"count": count}
+
+
+def fetch_diff(db, actor, commit_id):
+    commit = devops_service._get_commit(db, commit_id)
+    link = require_link(db, commit.repository_id, actor)
+    commit.diff_text = remote_for(db, link).diff(link.full_name, commit.commit_sha)
+    db.commit()
+    return {"has_diff": bool(commit.diff_text)}
+
+
+def edit_reference(db, actor, commit_id, kind, item_id, *, remove=False):
+    commit = devops_service._get_commit(db, commit_id)
+    link = require_link(db, commit.repository_id, actor, manage=True, lock=True)
+    if not devops_service._object_exists(db, kind, item_id, link.project_id):
+        raise HTTPException(409, "工作项不存在或不属于此项目")
+    ref = {"object_type": kind, "object_id": item_id}
+    existing = db.query(DevopsCommitLink).filter_by(commit_id=commit_id, **ref).one_or_none()
+    if remove and existing:
+        if (kind, item_id) in reviews_for_commits(db, [commit_id]).get(commit_id, {}):
+            raise HTTPException(409, "已经进入评审的提交需保留关联历史")
+        pulls = db.query(ChangeRequest).filter_by(repository_id=link.repository_id)
+        if any(commit_id in pr.commit_ids and ref in pr.links for pr in pulls):
+            raise HTTPException(409, "请先在合并请求中调整工作项并同步")
+        db.delete(existing)
+        record(db, link.project_id, link.repository_id, actor, "commit.unlink", commit_id=commit_id, **ref)
+    if not remove and not existing:
+        db.add(DevopsCommitLink(commit_id=commit_id, **ref))
+        record(db, link.project_id, link.repository_id, actor, "commit.link", commit_id=commit_id, **ref)
+    db.commit()
+    return {"linked": not remove}
+
+
+def submit_commits(db, actor, kind, item_id, ids):
+    model = work_item_review_service.MODEL_BY_TYPE.get(kind)
+    item = db.get(model, item_id) if model else None
+    if not item or item.deleted:
+        raise HTTPException(404, "工作项不存在")
+    check_project(db, item.project_id, actor)
+    commits = (db.query(DevopsCommit).join(DevopsCommitLink, DevopsCommitLink.commit_id == DevopsCommit.id)
+               .join(RepositoryLink, RepositoryLink.repository_id == DevopsCommit.repository_id)
+               .filter(DevopsCommitLink.object_type == kind, DevopsCommitLink.object_id == item_id,
+                       RepositoryLink.project_id == item.project_id, RepositoryLink.enabled.is_(True),
+                       DevopsCommit.deleted == 0, DevopsCommit.id.in_(ids)).all())
+    if len(set(ids)) != len(commits):
+        raise HTTPException(409, "只能提交当前项目中已关联此工作项的有效提交")
+    active = work_item_review_service._active_round(db, kind, item_id)
+    if active:
+        mine = db.query(DeliveryAction.id).filter(
+            DeliveryAction.project_id == item.project_id, DeliveryAction.actor_id == actor.id,
+            DeliveryAction.action == "review.submit", DeliveryAction.details["review_id"].as_integer() == active.id,
+        ).first()
+        if not mine and not can_manage_project(db, item.project_id, actor):
+            raise HTTPException(403, "当前工作项已提交评审")
+        if set(ids).issubset(round_commit_ids(db, active)):
+            return active
+        raise HTTPException(409, "工作项已有进行中的评审，请先处理该轮评审")
+    review = work_item_review_service.submit_work_item_review(db, kind, item_id, actor)
+    for commit_id in dict.fromkeys(ids):
+        attach_commit(db, review, commit_id)
+    record(db, item.project_id, commits[0].repository_id, actor, "review.submit", review_id=review.id, commit_ids=ids)
+    return review

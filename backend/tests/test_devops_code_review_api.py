@@ -1,14 +1,21 @@
+from app.core.security import get_password_hash
 from app.db.session import SessionLocal
 from app.models.bug import Bug
+from app.models.devops import DevopsJenkinsJob
 from app.models.project import Project
 from app.models.project_member import ProjectMember
 from app.models.requirement import Requirement
-from app.models.role import Role, UserRole
 from app.models.task import Task
 from app.models.user import User
 from app.services.iteration_assignment_service import create_unstarted_iteration
+from app.services.role_capability_service import role_id_for_capability
 from app.services.workflow_state_service import initial_system_workflow_values, initial_workflow_values
-from app.core.security import get_password_hash
+
+
+def test_commit_and_review_information_requires_login(client):
+    for endpoint in ("commits", "commits/1", "review-tasks", "work-item-reviews"):
+        response = client.get(f"/api/v1/devops/{endpoint}", headers={"X-Test-No-Auth": "1"})
+        assert response.status_code == 401, endpoint
 
 
 def test_commit_ingest_links_objects_and_creates_review_task(client):
@@ -68,6 +75,8 @@ def test_commit_ingest_links_objects_and_creates_review_task(client):
         assert ("requirement", requirement.id) in links
         assert ("task", task.id) in links
         assert ("bug", bug.id) in links
+        assert req_commits.json()[0]["links"] == detail.json()["links"]
+        assert req_commits.json()[0]["review_status"] == "unsubmitted"
         assert "diff --git" in detail.json()["diff_text"]
 
         reviews = client.get("/api/v1/devops/review-tasks")
@@ -88,15 +97,12 @@ def test_jenkins_webhook_records_build_and_links_commit(client):
     assert commit_response.status_code == 201
     commit_id = commit_response.json()["id"]
 
-    job_response = client.post(
-        "/api/v1/devops/jenkins-jobs",
-        json={
-            "job_name": "soar-sdlc-backend",
-            "jenkins_url": "http://jenkins.example/job/soar-sdlc-backend",
-        },
-    )
-    assert job_response.status_code == 201
-    job_id = job_response.json()["id"]
+    # Existing registrations still accept legacy callbacks. New bindings require a verified instance.
+    with SessionLocal() as db:
+        legacy = DevopsJenkinsJob(job_name="soar-sdlc-backend", jenkins_url="http://jenkins.example/job/soar-sdlc-backend")
+        db.add(legacy)
+        db.commit()
+        job_id = legacy.id
 
     build_response = client.post(
         "/api/v1/devops/jenkins/webhook",
@@ -119,16 +125,25 @@ def test_jenkins_webhook_records_build_and_links_commit(client):
     list_response = client.get(f"/api/v1/devops/jenkins-builds?job_id={job_id}")
     assert list_response.status_code == 200
     assert [item["build_number"] for item in list_response.json()] == ["42"]
+    assert client.get(f"/api/v1/devops/commits/{commit_id}").json()["build_status"] == "success"
+    commits = client.get("/api/v1/devops/commits").json()
+    summary = next(row for row in commits if row["id"] == commit_id)
+    assert summary["build_status"] == "success"
+    assert summary["review_status"] == "unlinked"
+    assert "diff_text" not in summary and "raw_payload" not in summary
+    client.post("/api/v1/devops/jenkins/webhook", json={
+        "job_name": "soar-sdlc-backend", "build_number": "43",
+        "commit_sha": "def1234567890abc", "status": "FAILURE",
+    })
+    assert client.get(f"/api/v1/devops/commits/{commit_id}").json()["build_status"] == "failure"
 
 
 def test_commit_review_task_assigns_development_lead(client):
     db = SessionLocal()
     try:
-        role = db.query(Role).filter(Role.role_key == "development_lead").first()
-        if not role:
-            role = Role(role_key="development_lead", role_name="Development Lead", enabled=True, is_system=True)
-            db.add(role)
-            db.flush()
+        role_id = role_id_for_capability(db, "development_lead")
+        project = Project(name="Review assignment", **initial_system_workflow_values(db, "project"))
+        db.add(project)
         user = User(
             username="review_lead",
             full_name="Review Lead",
@@ -137,25 +152,20 @@ def test_commit_review_task_assigns_development_lead(client):
         )
         db.add(user)
         db.flush()
-        db.add(UserRole(user_id=user.id, role_id=role.id))
+        db.add(ProjectMember(project_id=project.id, user_id=user.id, role_id=role_id))
+        item = Task(project_id=project.id, title="Review assignment", **initial_workflow_values(db, "task", project.id))
+        db.add(item)
         db.commit()
 
         response = client.post(
             "/api/v1/devops/commits",
-            json={"commit_sha": "lead1234567890abc", "message": "TASK-999 no object still review"},
+            json={"commit_sha": "lead1234567890abc", "message": f"TASK-{item.id} review"},
         )
 
         assert response.status_code == 201
         reviews = client.get("/api/v1/devops/review-tasks")
         task = next(item for item in reviews.json() if item["commit_id"] == response.json()["id"])
-        lead_ids = {
-            row.user_id
-            for row in db.query(UserRole.user_id)
-            .join(Role, Role.id == UserRole.role_id)
-            .filter(Role.role_key == "development_lead")
-            .all()
-        }
-        assert task["owner_id"] in lead_ids
+        assert task["owner_id"] == user.id
     finally:
         db.close()
 
@@ -163,11 +173,7 @@ def test_commit_review_task_assigns_development_lead(client):
 def test_development_lead_commit_is_assigned_to_another_reviewer(client):
     db = SessionLocal()
     try:
-        role = db.query(Role).filter(Role.role_key == "development_lead").first()
-        if not role:
-            role = Role(role_key="development_lead", role_name="Development Lead", enabled=True, is_system=True)
-            db.add(role)
-            db.flush()
+        role_id = role_id_for_capability(db, "development_lead")
         author = User(
             username="lead_author",
             full_name="Lead Author",
@@ -184,7 +190,6 @@ def test_development_lead_commit_is_assigned_to_another_reviewer(client):
         )
         db.add_all([author, reviewer])
         db.flush()
-        db.add_all([UserRole(user_id=author.id, role_id=role.id), UserRole(user_id=reviewer.id, role_id=role.id)])
         project = Project(
             name="Lead Self Review Project",
             **initial_system_workflow_values(db, "project"),
@@ -199,7 +204,8 @@ def test_development_lead_commit_is_assigned_to_another_reviewer(client):
         )
         db.add(task)
         db.flush()
-        db.add(ProjectMember(project_id=project.id, user_id=reviewer.id, project_role="tech_lead", is_default_assignee=True))
+        db.add(ProjectMember(project_id=project.id, user_id=author.id, role_id=role_id))
+        db.add(ProjectMember(project_id=project.id, user_id=reviewer.id, role_id=role_id, is_default_assignee=True))
         db.commit()
 
         response = client.post(

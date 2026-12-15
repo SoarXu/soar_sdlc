@@ -1,7 +1,9 @@
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
+
+from app.views.jenkins_view import JenkinsRunRead
 
 
 GitPlatformProvider = Literal["gitea", "gitlab", "github"]
@@ -64,6 +66,7 @@ class DevopsRepositoryUpdate(BaseModel):
 
 class DevopsRepositoryRead(DevopsRepositoryBase):
     model_config = ConfigDict(from_attributes=True)
+    access_token_encrypted: str | None = Field(default=None, exclude=True)
 
     id: int
     create_time: datetime | None = None
@@ -78,22 +81,20 @@ class DevopsJenkinsJobBase(BaseModel):
     enabled: int = 1
 
 
-class DevopsJenkinsJobCreate(DevopsJenkinsJobBase):
-    pass
-
-
-class DevopsJenkinsJobUpdate(BaseModel):
-    job_name: str | None = None
-    jenkins_url: str | None = None
-    repository_id: int | None = None
-    branch_pattern: str | None = None
-    enabled: int | None = None
-
-
 class DevopsJenkinsJobRead(DevopsJenkinsJobBase):
     model_config = ConfigDict(from_attributes=True)
 
     id: int
+    connection_id: int | None = None
+    connection_name: str | None = None
+    project_id: int | None = None
+    trigger_mode: str = "manual"
+    has_webhook_token: bool = False
+    is_deployment: bool = False
+    is_pipeline: bool = False
+    last_synced_at: datetime | None = None
+    last_error: str | None = None
+    last_run: JenkinsRunRead | None = None
     create_time: datetime | None = None
     update_time: datetime | None = None
 
@@ -143,10 +144,16 @@ class DevopsCommitRead(BaseModel):
     create_time: datetime | None = None
 
 
-class DevopsCommitDetail(DevopsCommitRead):
+class DevopsCommitSummary(DevopsCommitRead):
+    project_id: int | None = None
+    has_diff: bool = False
+    links: list[dict[str, Any]] = Field(default_factory=list)
+    build_status: str | None = None
+
+
+class DevopsCommitDetail(DevopsCommitSummary):
     diff_text: str | None = None
     diff_json: Any | None = None
-    links: list[dict[str, Any]] = []
 
 
 class DevopsReviewTaskRead(BaseModel):
@@ -169,6 +176,7 @@ class DevopsReviewRequest(BaseModel):
 class WorkItemReviewDecisionRequest(BaseModel):
     decision: Literal["approve", "reject"]
     remark: str | None = None
+    expected_commit_id: int | None = None
 
 
 class WorkItemReviewRoundRead(BaseModel):
@@ -187,9 +195,21 @@ class WorkItemReviewRoundRead(BaseModel):
     update_time: datetime | None = None
 
 
+class ReviewCommitDiff(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    commit_sha: str
+    short_sha: str | None = None
+    title: str | None = None
+    diff_text: str | None = None
+    diff_json: Any | None = None
+
+
 class WorkItemReviewContextRead(BaseModel):
     review_round: WorkItemReviewRoundRead
     commit: DevopsCommitRead | None = None
+    commits: list[ReviewCommitDiff] = Field(default_factory=list)
     diff_text: str | None = None
     diff_json: Any | None = None
     has_diff: bool
@@ -207,11 +227,10 @@ class DevopsJenkinsBuildBase(BaseModel):
     duration_seconds: int | None = None
     started_at: datetime | None = None
     finished_at: datetime | None = None
-    raw_payload: Any | None = None
 
 
 class DevopsJenkinsBuildCreate(DevopsJenkinsBuildBase):
-    pass
+    raw_payload: Any | None = None
 
 
 class DevopsJenkinsBuildRead(DevopsJenkinsBuildBase):
@@ -219,6 +238,11 @@ class DevopsJenkinsBuildRead(DevopsJenkinsBuildBase):
 
     id: int
     commit_id: int | None = None
+    project_id: int | None = None
+    console_url: str | None = None
+    test_total: int | None = None
+    test_failed: int | None = None
+    artifacts: list[dict[str, str]] = Field(default_factory=list)
     create_time: datetime | None = None
     update_time: datetime | None = None
 

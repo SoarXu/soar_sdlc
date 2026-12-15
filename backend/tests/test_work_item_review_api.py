@@ -10,20 +10,15 @@ from app.models.devops import DevopsCommit, WorkItemReviewRound
 from app.models.project import Project
 from app.models.project_member import ProjectMember
 from app.models.requirement import Requirement
-from app.models.role import Role, UserRole
 from app.models.user import User
 from app.models.workflow_definition import WorkflowTransition
 from app.services.iteration_assignment_service import create_unstarted_iteration
+from app.services.role_capability_service import role_id_for_capability
 from app.services.work_item_review_service import decide_review_round, submit_work_item_review
 from app.services.workflow_state_service import initial_system_workflow_values, initial_workflow_values
 
 
 def _user(db, role_key: str) -> User:
-    role = db.query(Role).filter(Role.role_key == role_key).first()
-    if not role:
-        role = Role(role_key=role_key, role_name=role_key, enabled=True, is_system=True)
-        db.add(role)
-        db.flush()
     user = User(
         username=f"review_decision_{uuid4().hex[:8]}",
         full_name=role_key,
@@ -32,11 +27,21 @@ def _user(db, role_key: str) -> User:
     )
     db.add(user)
     db.flush()
-    db.add(UserRole(user_id=user.id, role_id=role.id))
     return user
 
 
-def test_review_round_decision_enforces_reviewer_and_records_workflow_audit():
+def _add_member(db, project, user, capability):
+    db.add(ProjectMember(project_id=project.id, user_id=user.id, role_id=role_id_for_capability(db, capability)))
+
+
+def _start_iteration(db, project):
+    iteration = create_unstarted_iteration(db, project.id)
+    start = db.query(WorkflowTransition).filter_by(definition_id=iteration.workflow_definition_id, action_key="start").one()
+    iteration.current_state_id = start.to_state_id
+    return iteration
+
+
+def test_review_round_decision_enforces_reviewer_and_records_workflow_audit(client):
     db = SessionLocal()
     try:
         developer = _user(db, "developer")
@@ -45,7 +50,9 @@ def test_review_round_decision_enforces_reviewer_and_records_workflow_audit():
         project = Project(name=f"Review decision {uuid4().hex[:8]}", **initial_system_workflow_values(db, "project"))
         db.add(project)
         db.flush()
-        iteration = create_unstarted_iteration(db, project.id)
+        _add_member(db, project, lead, "development_lead")
+        _add_member(db, project, developer, "developer")
+        iteration = _start_iteration(db, project)
         requirement = Requirement(
             project_id=project.id,
             iteration_id=iteration.id,
@@ -60,6 +67,7 @@ def test_review_round_decision_enforces_reviewer_and_records_workflow_audit():
             WorkflowTransition.action_key == "submit_review",
         ).first()
         requirement.current_state_id = submit.to_state_id
+        requirement.owner_id = lead.id
         commit = DevopsCommit(provider="gitea", commit_sha=f"review{uuid4().hex}")
         db.add(commit)
         db.flush()
@@ -74,13 +82,14 @@ def test_review_round_decision_enforces_reviewer_and_records_workflow_audit():
         db.add(review_round)
         db.commit()
 
-        with pytest.raises(HTTPException, match="仅指定的开发主管可以进行代码评审"):
+        with pytest.raises(HTTPException, match="评审权限"):
             decide_review_round(db, review_round.id, "approve", None, outsider)
 
         result = decide_review_round(db, review_round.id, "approve", None, lead)
         assert result.status == "approved"
         assert result.active_key is None
         assert result.decision_by_id == lead.id
+        assert db.get(DevopsCommit, commit.id).review_status == "approved"
         approved_transition = db.query(WorkflowTransition).filter(
             WorkflowTransition.definition_id == requirement.workflow_definition_id,
             WorkflowTransition.action_key == "approve_review",
@@ -98,7 +107,9 @@ def test_manual_review_submission_creates_commitless_round_then_auto_submission_
         project = Project(name=f"Manual review {uuid4().hex[:8]}", **initial_system_workflow_values(db, "project"))
         db.add(project)
         db.flush()
-        iteration = create_unstarted_iteration(db, project.id)
+        _add_member(db, project, lead, "development_lead")
+        _add_member(db, project, developer, "developer")
+        iteration = _start_iteration(db, project)
         requirement = Requirement(
             project_id=project.id,
             iteration_id=iteration.id,
@@ -157,6 +168,12 @@ def test_manual_review_submission_creates_commitless_round_then_auto_submission_
         assert context_with_diff.json()["commit"]["id"] == commit.id
         assert context_with_diff.json()["has_diff"] is True
         assert context_with_diff.json()["diff_text"] == commit.diff_text
+        stale = client.post(
+            f"/api/v1/devops/work-item-reviews/{manual_round.id}/decision",
+            json={"decision": "approve", "expected_commit_id": None},
+            headers={"Authorization": f"Bearer {create_access_token(lead.username)}"},
+        )
+        assert stale.status_code == 409
     finally:
         db.close()
 
@@ -168,8 +185,8 @@ def test_pending_review_without_round_recovers_context_for_project_development_l
         project = Project(name=f"Legacy review {uuid4().hex[:8]}", **initial_system_workflow_values(db, "project"))
         db.add(project)
         db.flush()
-        db.add(ProjectMember(project_id=project.id, user_id=reviewer.id, project_role="development_lead"))
-        iteration = create_unstarted_iteration(db, project.id)
+        _add_member(db, project, reviewer, "development_lead")
+        iteration = _start_iteration(db, project)
         requirement = Requirement(
             project_id=project.id,
             iteration_id=iteration.id,
@@ -213,11 +230,13 @@ def test_review_api_and_workbench_expose_only_assigned_open_reviews(client):
         project = Project(name=f"Review API {uuid4().hex[:8]}", **initial_system_workflow_values(db, "project"))
         db.add(project)
         db.flush()
-        iteration = create_unstarted_iteration(db, project.id)
+        _add_member(db, project, lead, "development_lead")
+        iteration = _start_iteration(db, project)
         requirement = Requirement(
             project_id=project.id,
             iteration_id=iteration.id,
             title="Review API requirement",
+            owner_id=lead.id,
             **initial_workflow_values(db, "requirement", project.id),
         )
         db.add(requirement)

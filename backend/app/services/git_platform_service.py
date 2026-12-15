@@ -56,6 +56,12 @@ def test_connection(db: Session, connection_id: int) -> dict:
     return _connection_to_dict(connection)
 
 
+def _check_unbound(db, connection_id):
+    from app.models.devops_integration import RepositoryLink
+    if db.query(RepositoryLink.id).filter_by(connection_id=connection_id).first():
+        raise HTTPException(409, "该平台已关联项目仓库，不能删除或更换服务地址")
+
+
 def update_connection(db: Session, connection_id: int, payload) -> dict:
     connection = _get_connection(db, connection_id)
     changes = payload.model_dump(exclude_unset=True)
@@ -75,11 +81,13 @@ def update_connection(db: Session, connection_id: int, payload) -> dict:
         connection.name = name
     verification_invalidated = False
     if "provider" in changes and changes["provider"] is not None and changes["provider"] != connection.provider:
+        _check_unbound(db, connection_id)
         connection.provider = changes["provider"]
         verification_invalidated = True
     if "base_url" in changes and changes["base_url"] is not None:
         base_url = _normalize_base_url(changes["base_url"])
         if base_url != connection.base_url:
+            _check_unbound(db, connection_id)
             connection.base_url = base_url
             verification_invalidated = True
     if "enabled" in changes and changes["enabled"] is not None:
@@ -97,6 +105,7 @@ def update_connection(db: Session, connection_id: int, payload) -> dict:
 
 def delete_connection(db: Session, connection_id: int) -> None:
     connection = _get_connection(db, connection_id)
+    _check_unbound(db, connection_id)
     connection.deleted = 1
     connection.delete_time = datetime.now(timezone.utc).replace(tzinfo=None)
     db.commit()

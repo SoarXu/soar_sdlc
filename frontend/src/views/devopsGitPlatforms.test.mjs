@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 
-const viewSource = await readFile(new URL('./DevopsView.vue', import.meta.url), 'utf8')
+const viewSource = await readFile(new URL('../components/devops/GitWorkspace.vue', import.meta.url), 'utf8')
 const apiSource = await readFile(new URL('../api/devops.js', import.meta.url), 'utf8')
 
 test('DevOps places Git platform management before repository and review workflows', () => {

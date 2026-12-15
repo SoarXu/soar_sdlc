@@ -11,10 +11,13 @@ from app.models.bug import Attachment, Bug, ObjectTag, Tag
 from app.models.bug_type import BugType
 from app.models.exception_rule import ExceptionRule
 from app.models.devops import WorkItemReviewRound
+from app.models.devops_integration import DeliveryAction, GitDelivery, RepositoryLink
+from app.models.delivery import DeliveryEnvironment, DeliveryRelease, Deployment
 from app.models.field_registry import CustomFieldValue, FormFieldRegistry, FormLayoutConfig
 from app.models.integration_mapping import ExternalIntegrationMapping
 from app.models.iteration import Iteration, IterationProject
 from app.models.iteration_completion_snapshot import IterationCompletionSnapshot
+from app.models.jenkins import JenkinsBinding, JenkinsConnection, JenkinsRun
 from app.models.ldap_integration import LdapIntegrationConfig
 from app.models.ldap_sync import LdapSyncItem, LdapSyncRun
 from app.models.notification import Notification, NotificationChannelConfig, NotificationDeliveryLog
@@ -53,6 +56,15 @@ __all__ = [
     "Iteration",
     "IterationCompletionSnapshot",
     "IterationProject",
+    "JenkinsBinding",
+    "RepositoryLink",
+    "DeliveryAction",
+    "DeliveryEnvironment",
+    "DeliveryRelease",
+    "Deployment",
+    "GitDelivery",
+    "JenkinsConnection",
+    "JenkinsRun",
     "LdapIntegrationConfig",
     "Notification",
     "NotificationChannelConfig",

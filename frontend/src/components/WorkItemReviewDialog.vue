@@ -1,10 +1,21 @@
 <template>
-  <el-dialog :model-value="visible" title="代码评审" width="920px" append-to-body @update:model-value="emit('update:visible', $event)">
+  <el-dialog :model-value="visible" title="代码评审" width="min(920px, 94vw)" append-to-body @update:model-value="emit('update:visible', $event)">
     <div v-loading="loading" class="work-item-review-dialog">
+      <template v-if="context?.commits?.length > 1">
+        <p class="review-scope">本轮共 {{ context.commits.length }} 次提交，评审结果将应用到本轮全部提交。</p>
+        <el-select v-model="selectedCommitId" aria-label="本轮提交" class="review-commits">
+          <el-option
+            v-for="commit in context.commits"
+            :key="commit.id"
+            :value="commit.id"
+            :label="`${commit.short_sha || commit.commit_sha.slice(0, 8)}  ${commit.title || ''}`"
+          />
+        </el-select>
+      </template>
       <CommitDiffViewer
-        v-if="context?.has_diff"
-        :diff-text="context.diff_text || ''"
-        :diff-json="context.diff_json"
+        v-if="selectedDiff?.diff_text?.trim() || selectedDiff?.diff_json"
+        :diff-text="selectedDiff.diff_text || ''"
+        :diff-json="selectedDiff.diff_json"
       />
       <el-empty v-else description="未找到 Git Diff 片段" :image-size="80" />
       <el-form label-position="top" class="work-item-review-decision-form">
@@ -39,18 +50,23 @@ const props = defineProps({
   objectType: { type: String, required: true },
   objectId: { type: Number, required: true }
 })
-const emit = defineEmits(['update:visible', 'decided'])
+const emit = defineEmits(['update:visible', 'decided', 'stale'])
 const loading = ref(false)
 const deciding = ref('')
 const context = ref(null)
+const selectedCommitId = ref(null)
+const selectedDiff = computed(() => context.value?.commits?.find((item) => item.id === selectedCommitId.value) ?? context.value)
 const remark = ref('')
 const reviewActions = ref([])
 const approveAction = computed(() => reviewActions.value.find((action) => action.action_key === 'approve_review'))
 const rejectAction = computed(() => reviewActions.value.find((action) => action.action_key === 'reject_review'))
 
-watch(() => [props.visible, props.objectType, props.objectId], async ([visible]) => {
+watch(() => [props.visible, props.objectType, props.objectId], async ([visible], previous, onCleanup) => {
   if (!visible || !props.objectType || !props.objectId) return
+  let cancelled = false
+  onCleanup(() => { cancelled = true })
   loading.value = true
+  context.value = null
   remark.value = ''
   reviewActions.value = []
   try {
@@ -58,14 +74,17 @@ watch(() => [props.visible, props.objectType, props.objectId], async ([visible])
       fetchWorkItemReviewContext(props.objectType, props.objectId),
       fetchWorkflowTransitions(props.objectType, props.objectId)
     ])
+    if (cancelled) return
     context.value = contextResponse.data
+    selectedCommitId.value = context.value.commit?.id ?? context.value.commits?.at(-1)?.id
     reviewActions.value = transitionsResponse.data || []
   } catch (error) {
+    if (cancelled) return
     context.value = null
     showActionError(error, '加载评审信息失败')
     emit('update:visible', false)
   } finally {
-    loading.value = false
+    if (!cancelled) loading.value = false
   }
 }, { immediate: true })
 
@@ -74,7 +93,7 @@ function buttonType(action) {
 }
 
 async function decide(action) {
-  if (!context.value?.review_round?.id) return
+  if (deciding.value || !context.value?.review_round?.id) return
   const decision = action.action_key === 'approve_review' ? 'approve' : 'reject'
   const value = remark.value.trim()
   if (decision === 'reject' && !value) {
@@ -85,12 +104,17 @@ async function decide(action) {
   try {
     const { data } = await decideWorkItemReview(context.value.review_round.id, {
       decision,
+      expected_commit_id: context.value.review_round.latest_commit_id,
       remark: decision === 'reject' ? value : null
     })
     ElMessage.success(decision === 'approve' ? '代码评审已通过' : '代码评审未通过')
     emit('update:visible', false)
     emit('decided', data)
   } catch (error) {
+    if (error.response?.status === 409) {
+      emit('update:visible', false)
+      emit('stale')
+    }
     showActionError(error, '代码评审失败')
   } finally {
     deciding.value = ''
@@ -99,5 +123,7 @@ async function decide(action) {
 </script>
 
 <style scoped>
+.review-scope { margin: 0 0 8px; color: var(--el-text-color-regular); }
+.review-commits { margin-bottom: 12px; }
 .work-item-review-decision-form { margin-top: 16px; }
 </style>

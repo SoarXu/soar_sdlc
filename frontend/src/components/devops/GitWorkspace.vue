@@ -1,0 +1,534 @@
+<template>
+  <div class="git-workspace">
+    <el-tabs v-model="activeTab" class="devops-tabs">
+      <el-tab-pane label="Git 平台" name="platforms">
+        <div class="project-tab-toolbar">
+          <span class="devops-tab-hint">先验证平台连接，再接入仓库与代码事件。</span>
+          <el-button type="primary" @click="openGitPlatformDialog">新增平台</el-button>
+        </div>
+        <el-table :data="gitPlatforms" stripe empty-text="暂无 Git 平台配置">
+          <el-table-column prop="name" label="配置名称" min-width="160" />
+          <el-table-column label="平台" width="120">
+            <template #default="{ row }"><el-tag effect="plain">{{ gitPlatformLabel(row.provider) }}</el-tag></template>
+          </el-table-column>
+          <el-table-column prop="base_url" label="服务地址" min-width="260" show-overflow-tooltip />
+          <el-table-column label="连接账号" width="150">
+            <template #default="{ row }">{{ row.authenticated_username || '-' }}</template>
+          </el-table-column>
+          <el-table-column label="状态" width="120">
+            <template #default="{ row }"><el-tag :type="gitPlatformStatusType(row.connection_status)">{{ gitPlatformStatusLabel(row.connection_status) }}</el-tag></template>
+          </el-table-column>
+          <el-table-column label="最近验证" width="180">
+            <template #default="{ row }">{{ row.last_verified_at || '-' }}</template>
+          </el-table-column>
+          <el-table-column label="操作" width="150" fixed="right">
+            <template #default="{ row }">
+              <el-tooltip content="测试连接" placement="top"><el-button circle :icon="Connection" :loading="testingGitPlatformId === row.id" @click="testGitPlatform(row)" /></el-tooltip>
+              <el-tooltip content="编辑配置" placement="top"><el-button circle :icon="Edit" @click="editGitPlatform(row)" /></el-tooltip>
+              <el-tooltip content="删除配置" placement="top"><el-button circle type="danger" :icon="Delete" @click="removeGitPlatform(row)" /></el-tooltip>
+            </template>
+          </el-table-column>
+        </el-table>
+      </el-tab-pane>
+
+      <el-tab-pane label="仓库管理" name="repositories">
+        <RepositoryAccess :repositories="repositories" :platforms="gitPlatforms" :links="repoLinks" :admin="canAdmin"
+          :provider-name="gitPlatformLabel" @create="openRepositoryDialog" @edit="editRepository"
+          @remove="removeRepository" @changed="loadData" />
+      </el-tab-pane>
+
+      <el-tab-pane label="分支管理" name="branches">
+        <ChangesPanel v-if="activeTab === 'branches'" mode="branches" :links="repoLinks" :repositories="repositories" @changed="loadReviewData" />
+      </el-tab-pane>
+      <el-tab-pane label="提交记录" name="commits">
+        <div class="project-tab-toolbar">
+          <span class="devops-tab-hint">在提交说明中填写工作项编号，可关联需求、任务或 Bug。</span>
+          <div class="actions">
+            <el-select v-model="repoFilter" clearable filterable placeholder="全部仓库" style="width: 206px">
+              <el-option v-for="r in repositories" :key="r.id" :value="r.id" :label="r.name" />
+            </el-select>
+            <el-button v-if="canAdmin" type="primary" @click="openCommitDialog">录入提交</el-button>
+          </div>
+        </div>
+        <el-table :data="visibleCommits" stripe empty-text="暂无提交记录" row-key="id">
+          <el-table-column label="提交说明" min-width="225">
+            <template #default="{ row }">
+              <div class="commit-title" :title="row.title || row.message">{{ row.title || row.message || '无提交说明' }}</div>
+              <div class="commit-meta">
+                <code :title="row.commit_sha">{{ row.short_sha || row.commit_sha.slice(0, 8) }}</code>
+                <span v-if="row.branch_name" :title="row.branch_name">{{ row.branch_name }}</span>
+                <span v-if="row.author_name">{{ row.author_name }}</span>
+              </div>
+            </template>
+          </el-table-column>
+          <el-table-column label="关联工作项" min-width="150">
+            <template #default="{ row }">
+              <div v-if="row.links?.length" class="commit-links">
+                <router-link
+                  v-for="link in row.links"
+                  :key="`${link.object_type}-${link.object_id}`"
+                  :to="workItemRoute(link)"
+                  :title="reviewStatusLabel(link.review_status)"
+                >{{ typeLabel(link.object_type) }} #{{ link.object_id }}</router-link>
+              </div>
+              <span v-else-if="!canLink(row)">—</span>
+              <el-button v-if="canLink(row)" link type="primary" @click="linking = row">{{ row.links?.length ? '管理关联' : '关联工作项' }}</el-button>
+            </template>
+          </el-table-column>
+          <el-table-column label="评审状态" width="110">
+            <template #default="{ row }">
+              <el-tag :type="reviewStatusType(row.review_status)" effect="light" :title="row.review_remark">
+                {{ reviewStatusLabel(row.review_status) }}
+              </el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column label="最近构建" width="102">
+            <template #default="{ row }">
+              <router-link v-if="row.build_status" title="查看该提交的构建记录"
+                           :to="{ name: 'devops', query: { module: 'jenkins', tab: 'builds', commitId: row.id } }">
+                {{ buildStatusLabel(row.build_status) }}
+              </router-link>
+              <span v-else>—</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="操作" :width="repoLinks.length ? 164 : 94" fixed="right">
+            <template #default="{ row }">
+              <el-button link type="primary" @click="openDiff(row)">查看 Diff</el-button>
+              <el-button v-if="row.project_id && readyLinks(row).length" link type="primary" @click="selectReview(row)">提交评审</el-button>
+            </template>
+          </el-table-column>
+        </el-table>
+      </el-tab-pane>
+
+      <el-tab-pane label="合并请求" name="pulls">
+        <ChangesPanel v-if="activeTab === 'pulls'" mode="pulls" :links="repoLinks" :repositories="repositories" @changed="loadReviewData" />
+      </el-tab-pane>
+      <el-tab-pane label="代码评审" name="work-item-reviews">
+        <el-table :data="workItemReviews" stripe empty-text="暂无待处理的代码评审" row-key="id">
+          <el-table-column label="工作项" min-width="160">
+            <template #default="{ row }">
+              <router-link :to="workItemRoute(row)">{{ typeLabel(row.object_type) }} #{{ row.object_id }}</router-link>
+            </template>
+          </el-table-column>
+          <el-table-column label="最新提交" min-width="240" show-overflow-tooltip>
+            <template #default="{ row }">
+              <template v-if="commitsById.has(row.latest_commit_id)">
+                <code>{{ commitsById.get(row.latest_commit_id).short_sha }}</code>
+                {{ commitsById.get(row.latest_commit_id).title }}
+              </template>
+              <span v-else>未关联提交</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="操作" width="94" fixed="right">
+            <template #default="{ row }"><el-button link type="primary" @click="openReviewDialog(row)">评审</el-button></template>
+          </el-table-column>
+        </el-table>
+      </el-tab-pane>
+
+    </el-tabs>
+
+    <el-dialog v-model="gitPlatformDialogVisible" :title="editingGitPlatformId ? '编辑 Git 平台' : '新增 Git 平台'" width="600px">
+      <el-form label-position="top">
+        <div class="form-grid">
+          <el-form-item label="配置名称" required><el-input v-model="gitPlatformForm.name" maxlength="150" placeholder="例如：本地 Gitea" /></el-form-item>
+          <el-form-item label="平台类型" required>
+            <el-select v-model="gitPlatformForm.provider"><el-option v-for="item in gitPlatformOptions" :key="item.value" :label="item.label" :value="item.value" /></el-select>
+          </el-form-item>
+        </div>
+        <el-form-item label="服务地址" required>
+          <el-input v-model="gitPlatformForm.base_url" :placeholder="gitPlatformUrlPlaceholder(gitPlatformForm.provider)" />
+        </el-form-item>
+        <el-form-item label="访问令牌" required>
+          <el-input v-model="gitPlatformForm.access_token" type="password" show-password :placeholder="editingGitPlatformId ? '留空则保留现有令牌' : '输入个人访问令牌'" autocomplete="new-password" />
+        </el-form-item>
+        <el-form-item label="启用"><el-switch v-model="gitPlatformForm.enabled" /></el-form-item>
+      </el-form>
+      <template #footer><el-button @click="gitPlatformDialogVisible = false">取消</el-button><el-button type="primary" :loading="saving" @click="submitGitPlatform">保存</el-button></template>
+    </el-dialog>
+
+    <el-dialog v-model="commitDialogVisible" title="录入 Git 提交" width="min(760px, 94vw)">
+      <el-form label-position="top">
+        <div class="form-grid">
+          <el-form-item label="仓库"><el-select v-model="commitForm.repository_id" clearable filterable><el-option v-for="repo in repositories" :key="repo.id" :label="repo.name" :value="repo.id" /></el-select></el-form-item>
+          <el-form-item label="Commit SHA" required><el-input v-model="commitForm.commit_sha" /></el-form-item>
+          <el-form-item label="分支"><el-input v-model="commitForm.branch_name" /></el-form-item>
+          <el-form-item label="提交人"><el-input v-model="commitForm.author_name" /></el-form-item>
+        </div>
+        <el-form-item label="提交说明"><el-input v-model="commitForm.message" type="textarea" :rows="3" placeholder="例如：REQ-12 TASK-30 修复校验逻辑" /></el-form-item>
+        <el-form-item label="Git Diff"><el-input v-model="commitForm.diff_text" type="textarea" :rows="8" placeholder="粘贴 git show 或 GitLab diff 内容" /></el-form-item>
+      </el-form>
+      <template #footer><el-button @click="commitDialogVisible = false">取消</el-button><el-button type="primary" :loading="saving" @click="submitCommit">保存</el-button></template>
+    </el-dialog>
+
+    <CommitLinkDialog v-if="linking" :row="linking" @close="linking = null" @changed="linking = null; loadReviewData()" />
+    <el-dialog v-model="reviewPicker" title="提交评审" width="min(550px, 94vw)">
+      <el-form label-position="top">
+        <el-form-item label="工作项">
+          <el-select v-model="reviewTarget" @change="reviewIds = [pickedCommit.id]">
+            <el-option v-for="item in readyLinks(pickedCommit)" :key="refKey(item)" :value="refKey(item)"
+                       :label="typeLabel(item.object_type) + ' #' + item.object_id" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="本轮评审包含的提交">
+          <el-checkbox-group v-model="reviewIds" class="review-choices">
+            <el-checkbox v-for="item in reviewCandidates" :key="item.id" :value="item.id">
+              <code>{{ item.short_sha }}</code> {{ item.title }}
+            </el-checkbox>
+          </el-checkbox-group>
+        </el-form-item>
+      </el-form>
+      <small>提交后按原工作流分配评审人。后续推送不会自动加入本轮评审。</small>
+      <template #footer>
+        <el-button @click="reviewPicker = false">取消</el-button>
+        <el-button type="primary" :disabled="!reviewIds.length" :loading="saving" @click="submitReview">确认提交评审</el-button>
+      </template>
+    </el-dialog>
+    <el-dialog v-model="diffDialogVisible" title="代码差异" width="min(920px, 94vw)" class="diff-dialog">
+      <div v-if="selectedCommit" class="commit-summary">
+        <strong>{{ selectedCommit.short_sha || selectedCommit.commit_sha }}</strong>
+        <span>{{ selectedCommit.title || selectedCommit.message }}</span>
+      </div>
+      <CommitDiffViewer :diff-text="selectedCommit?.diff_text" :diff-json="selectedCommit?.diff_json" />
+      <template #footer>
+        <el-button v-if="selectedCommit?.project_id" :loading="saving" @click="reloadDiff">重新获取 Diff</el-button>
+        <el-button @click="diffDialogVisible = false">关闭</el-button>
+      </template>
+    </el-dialog>
+    <WorkItemReviewDialog
+      v-if="selectedWorkItemReview"
+      v-model:visible="workItemReviewDialogVisible"
+      :object-type="selectedWorkItemReview.object_type"
+      :object-id="selectedWorkItemReview.object_id"
+      @decided="loadReviewData"
+      @stale="loadReviewData"
+    />
+
+    <el-dialog v-model="repositoryDialogVisible" :title="editingRepositoryId ? '编辑仓库' : '新增仓库'" width="560px">
+      <el-form label-position="top">
+        <el-form-item label="仓库名称" required><el-input v-model="repositoryForm.name" /></el-form-item>
+        <el-form-item label="仓库地址"><el-input v-model="repositoryForm.repository_url" /></el-form-item>
+        <div class="form-grid">
+          <el-form-item label="Git 平台">
+            <el-select v-model="repositoryForm.provider">
+              <el-option v-for="item in gitPlatformOptions" :key="item.value" :label="item.label" :value="item.value" />
+            </el-select>
+          </el-form-item>
+          <el-form-item label="远端仓库 ID"><el-input v-model.trim="repositoryForm.external_project_id" placeholder="接收推送时必填" /></el-form-item>
+          <el-form-item label="默认分支"><el-input v-model="repositoryForm.default_branch" /></el-form-item>
+        </div>
+      </el-form>
+      <template #footer><el-button @click="repositoryDialogVisible = false">取消</el-button><el-button type="primary" :loading="saving" @click="submitRepository">保存</el-button></template>
+    </el-dialog>
+
+  </div>
+</template>
+
+<script setup>
+import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
+import { useRoute } from 'vue-router'
+import { ElMessage, ElMessageBox } from 'element-plus'
+import { Connection, Delete, Edit } from '@element-plus/icons-vue'
+
+import RepositoryAccess from './RepositoryAccess.vue'
+import ChangesPanel from './ChangesPanel.vue'
+import CommitDiffViewer from '../CommitDiffViewer.vue'
+import WorkItemReviewDialog from '../WorkItemReviewDialog.vue'
+import CommitLinkDialog from './CommitLinkDialog.vue'
+import { showActionError } from '../../utils/actionFeedback'
+import { typeLabel } from '../../utils/workbenchViewModel'
+import {
+  devopsCapabilities, repositoryLinks, submitWorkItemReview, fetchCommitDiff,
+  createDevopsRepository,
+  createGitPlatform,
+  deleteDevopsRepository,
+  deleteGitPlatform,
+  fetchWorkItemReviews,
+  fetchGitPlatforms,
+  fetchDevopsCommit,
+  fetchDevopsCommits,
+  fetchDevopsRepositories,
+  ingestDevopsCommit,
+  testGitPlatformConnection,
+  updateGitPlatform,
+  updateDevopsRepository,
+} from '../../api/devops'
+
+const props = defineProps({ tab: { type: String, required: true } })
+const emit = defineEmits(['navigate'])
+const route = useRoute()
+const activeTab = computed({ get: () => props.tab, set: (value) => emit('navigate', value) })
+const gitPlatforms = ref([])
+const repositories = ref([])
+const commits = ref([])
+const repoLinks = ref([])
+const canAdmin = ref(false)
+const linking = ref(null)
+const canLink = row => repoLinks.value.some(l => l.repository_id === row.repository_id && l.enabled && l.can_manage)
+const repoFilter = ref(Number(route.query.repositoryId) || undefined)
+const visibleCommits = computed(() => commits.value.filter(c => !repoFilter.value || c.repository_id === repoFilter.value))
+const reviewPicker = ref(false)
+const pickedCommit = ref(null)
+const reviewTarget = ref('')
+const reviewIds = ref([])
+const readyLinks = row => (row?.links || []).filter(item => ['unsubmitted', 'rejected'].includes(item.review_status))
+const refKey = item => item.object_type + '-' + item.object_id
+const reviewCandidates = computed(() => commits.value.filter(row => row.repository_id === pickedCommit.value?.repository_id &&
+  readyLinks(row).some(link => refKey(link) === reviewTarget.value)))
+function selectReview(row) {
+  pickedCommit.value = row
+  reviewTarget.value = refKey(readyLinks(row)[0])
+  reviewIds.value = [row.id]
+  reviewPicker.value = true
+}
+async function submitReview() {
+  const [kind, id] = reviewTarget.value.split('-')
+  const ids = reviewCandidates.value.filter(item => reviewIds.value.includes(item.id)).map(item => item.id).reverse()
+  saving.value = true
+  try {
+    await submitWorkItemReview(kind, id, ids)
+    reviewPicker.value = false
+    ElMessage.success('已提交工作项评审')
+    await loadReviewData()
+  } catch (error) { showActionError(error, '提交评审失败') }
+  finally { saving.value = false }
+}
+async function reloadDiff() {
+  saving.value = true
+  try {
+    const current = selectedCommit.value
+    await fetchCommitDiff(current.id)
+    await openDiff(current)
+  } catch (error) { showActionError(error, '获取代码差异失败') }
+  finally { saving.value = false }
+}
+const commitsById = computed(() => new Map(commits.value.map((commit) => [commit.id, commit])))
+const workItemReviews = ref([])
+const selectedCommit = ref(null)
+const saving = ref(false)
+const commitDialogVisible = ref(false)
+const diffDialogVisible = ref(false)
+const repositoryDialogVisible = ref(false)
+const gitPlatformDialogVisible = ref(false)
+const editingRepositoryId = ref(null)
+const editingGitPlatformId = ref(null)
+const testingGitPlatformId = ref(null)
+const selectedWorkItemReview = ref(null)
+const workItemReviewDialogVisible = ref(false)
+
+const gitPlatformOptions = [
+  { label: 'Gitea', value: 'gitea' },
+  { label: 'GitLab', value: 'gitlab' },
+  { label: 'GitHub', value: 'github' }
+]
+const gitPlatformForm = reactive({ name: '', provider: 'gitea', base_url: '', access_token: '', enabled: true })
+const commitForm = reactive({ repository_id: null, commit_sha: '', branch_name: '', author_name: '', message: '', diff_text: '' })
+const repositoryForm = reactive({ provider: 'gitlab', name: '', repository_url: '', external_project_id: '', default_branch: '', enabled: 1 })
+
+function workItemRoute(item) {
+  return { name: `${item.object_type}-detail`, params: { id: item.object_id } }
+}
+function reviewStatusLabel(value) {
+  return {
+    pending: '待评审', approved: '已通过', rejected: '已驳回',
+    unsubmitted: '未提审', unlinked: '未关联', reviewed: '历史已评审'
+  }[value] || value || '-'
+}
+function reviewStatusType(value) {
+  return { pending: 'warning', approved: 'success', rejected: 'danger' }[value] || 'info'
+}
+function buildStatusLabel(value) {
+  return { running: '运行中', success: '成功', failed: '失败', failure: '失败', aborted: '中止', unstable: '不稳定' }[value?.toLowerCase()] || value || '-'
+}
+function gitPlatformLabel(value) { return gitPlatformOptions.find((item) => item.value === value)?.label || value || '-' }
+function gitPlatformStatusLabel(value) { return { pending: '待验证', connected: '已连接', failed: '连接失败' }[value] || '-' }
+function gitPlatformStatusType(value) { return { pending: 'info', connected: 'success', failed: 'danger' }[value] || 'info' }
+function gitPlatformUrlPlaceholder(provider) {
+  return {
+    gitea: '例如：http://10.56.0.242:3002',
+    gitlab: '例如：https://gitlab.example.com',
+    github: '例如：https://api.github.com'
+  }[provider]
+}
+function openGitPlatformDialog() {
+  editingGitPlatformId.value = null
+  Object.assign(gitPlatformForm, { name: '', provider: 'gitea', base_url: '', access_token: '', enabled: true })
+  gitPlatformDialogVisible.value = true
+}
+function editGitPlatform(row) {
+  editingGitPlatformId.value = row.id
+  Object.assign(gitPlatformForm, { name: row.name, provider: row.provider, base_url: row.base_url, access_token: '', enabled: Boolean(row.enabled) })
+  gitPlatformDialogVisible.value = true
+}
+async function submitGitPlatform() {
+  if (!gitPlatformForm.name.trim() || !gitPlatformForm.base_url.trim()) return ElMessage.warning('请填写配置名称和服务地址')
+  if (!editingGitPlatformId.value && !gitPlatformForm.access_token.trim()) return ElMessage.warning('请填写访问令牌')
+  saving.value = true
+  try {
+    const payload = { ...gitPlatformForm, name: gitPlatformForm.name.trim(), base_url: gitPlatformForm.base_url.trim(), enabled: gitPlatformForm.enabled ? 1 : 0 }
+    if (editingGitPlatformId.value && !payload.access_token) delete payload.access_token
+    if (editingGitPlatformId.value) await updateGitPlatform(editingGitPlatformId.value, payload)
+    else await createGitPlatform(payload)
+    gitPlatformDialogVisible.value = false
+    ElMessage.success('Git 平台配置已保存')
+    await loadData()
+  } finally {
+    saving.value = false
+  }
+}
+async function testGitPlatform(row) {
+  testingGitPlatformId.value = row.id
+  try {
+    const { data } = await testGitPlatformConnection(row.id)
+    ElMessage[data.connection_status === 'connected' ? 'success' : 'error'](data.last_error || `已连接账号：${data.authenticated_username}`)
+    await loadData()
+  } finally {
+    testingGitPlatformId.value = null
+  }
+}
+async function removeGitPlatform(row) {
+  await ElMessageBox.confirm(`确认删除 Git 平台配置“${row.name}”？`, '提示', { type: 'warning' })
+  await deleteGitPlatform(row.id)
+  ElMessage.success('Git 平台配置已删除')
+  await loadData()
+}
+function openCommitDialog() {
+  Object.assign(commitForm, { repository_id: null, commit_sha: '', branch_name: '', author_name: '', message: '', diff_text: '' })
+  commitDialogVisible.value = true
+}
+
+function openRepositoryDialog() {
+  editingRepositoryId.value = null
+  Object.assign(repositoryForm, { provider: 'gitlab', name: '', repository_url: '', external_project_id: '', default_branch: '', enabled: 1 })
+  repositoryDialogVisible.value = true
+}
+
+function editRepository(row) {
+  editingRepositoryId.value = row.id
+  Object.assign(repositoryForm, row)
+  repositoryDialogVisible.value = true
+}
+
+async function submitCommit() {
+  if (!commitForm.commit_sha.trim()) return ElMessage.warning('请填写 Commit SHA')
+  saving.value = true
+  try {
+    const repository = repositories.value.find((item) => item.id === commitForm.repository_id)
+    await ingestDevopsCommit({ ...commitForm, provider: repository?.provider || 'gitlab', repository_id: repository?.id || null })
+    commitDialogVisible.value = false
+    await loadData()
+  } catch (error) {
+    showActionError(error, '录入提交失败')
+  } finally {
+    saving.value = false
+  }
+}
+
+async function submitRepository() {
+  if (!repositoryForm.name.trim()) return ElMessage.warning('请填写仓库名称')
+  saving.value = true
+  try {
+    const payload = { ...repositoryForm }
+    if (editingRepositoryId.value) await updateDevopsRepository(editingRepositoryId.value, payload)
+    else await createDevopsRepository(payload)
+    repositoryDialogVisible.value = false
+    await loadData()
+  } finally {
+    saving.value = false
+  }
+}
+
+async function removeRepository(row) {
+  await ElMessageBox.confirm(`确认删除仓库「${row.name}」？`, '提示', { type: 'warning' })
+  await deleteDevopsRepository(row.id)
+  await loadData()
+}
+
+async function openDiff(row) {
+  const { data } = await fetchDevopsCommit(row.id)
+  selectedCommit.value = data
+  diffDialogVisible.value = true
+}
+
+function openReviewDialog(row) {
+  selectedWorkItemReview.value = row
+  workItemReviewDialogVisible.value = true
+}
+
+let reviewRequest = 0
+async function loadReviewData() {
+  const request = ++reviewRequest
+  try {
+    const [commitRes, reviewRes] = await Promise.all([fetchDevopsCommits(), fetchWorkItemReviews()])
+    if (request !== reviewRequest) return
+    commits.value = commitRes.data
+    workItemReviews.value = reviewRes.data
+  } catch (error) {
+    if (request === reviewRequest) showActionError(error, '加载提交记录及代码评审失败')
+  }
+}
+
+function refreshVisibleReviews() {
+  if (document.visibilityState === 'visible' && ['commits', 'work-item-reviews'].includes(activeTab.value)) {
+    loadReviewData()
+  }
+}
+
+async function loadData() {
+  const [platformRes, repoRes, links, capabilities] = await Promise.all([
+    fetchGitPlatforms(),
+    fetchDevopsRepositories(), repositoryLinks(), devopsCapabilities(),
+    loadReviewData()
+  ])
+  repoLinks.value = links.data
+  canAdmin.value = capabilities.data.can_admin
+  gitPlatforms.value = platformRes.data
+  repositories.value = repoRes.data
+}
+
+onMounted(async () => {
+  document.addEventListener('visibilitychange', refreshVisibleReviews)
+  await loadData()
+  const commit = commitsById.value.get(Number(route.query.commitId))
+  if (commit) await openDiff(commit)
+})
+
+onUnmounted(() => {
+  document.removeEventListener('visibilitychange', refreshVisibleReviews)
+  reviewRequest++
+})
+</script>
+
+<style scoped>
+.git-workspace { min-width: 0; }
+.actions { display: flex; align-items: center; gap: 10px; }
+.review-choices { display: grid; max-height: 280px; overflow: auto; }
+.review-choices :deep(.el-checkbox__label) { white-space: normal; overflow-wrap: anywhere; }
+.review-choices :deep(.el-checkbox) { height: auto; min-height: 32px; }
+.devops-tab-hint { color: var(--el-text-color-secondary); font-size: 13px; }
+.commit-title,
+.commit-meta span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.commit-meta,
+.commit-links {
+  display: flex;
+  align-items: center;
+  gap: 4px 12px;
+}
+.commit-meta {
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
+}
+.commit-links {
+  flex-wrap: wrap;
+}
+.devops-tabs a {
+  color: var(--el-color-primary);
+  text-decoration: none;
+}
+.devops-tabs a:hover {
+  text-decoration: underline;
+}
+</style>

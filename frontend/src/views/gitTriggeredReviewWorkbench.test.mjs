@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 
 const dashboardSource = await readFile(new URL('./DashboardView.vue', import.meta.url), 'utf8')
-const devopsSource = await readFile(new URL('./DevopsView.vue', import.meta.url), 'utf8')
+const devopsSource = await readFile(new URL('../components/devops/GitWorkspace.vue', import.meta.url), 'utf8')
 const apiSource = await readFile(new URL('../api/devops.js', import.meta.url), 'utf8')
 
 test('workbench keeps pending reviews in the unified active-iteration list', () => {
@@ -12,8 +12,19 @@ test('workbench keeps pending reviews in the unified active-iteration list', () 
   assert.match(dashboardSource, /WorkflowActionButtons/)
 })
 
-test('DevOps uses the shared work item review dialog', () => {
-  assert.match(devopsSource, /工作项评审/)
+test('DevOps has one review queue and keeps commit history read only', () => {
+  const tabs = [...devopsSource.matchAll(/<el-tab-pane label="([^"]+)"/g)].map((match) => match[1])
+  assert.deepEqual(tabs, ['Git 平台', '仓库管理', '分支管理', '提交记录', '合并请求', '代码评审'])
+  assert.doesNotMatch(devopsSource, /reviewCommit\(|markDevopsCommitReviewed|fetchCodeReviewTasks|标记已评审/)
+  assert.doesNotMatch(apiSource, /\/reviewed|\/review-tasks/)
+  assert.match(devopsSource, /关联工作项/)
+  assert.match(devopsSource, /row\.links/)
+  assert.match(devopsSource, /row\.build_status/)
+  assert.match(devopsSource, /row\.review_status/)
+  assert.match(devopsSource, /查看 Diff/)
+})
+
+test('DevOps uses the same work item review dialog as the workbench', () => {
   assert.match(devopsSource, /WorkItemReviewDialog/)
   assert.match(devopsSource, /openReviewDialog/)
   assert.doesNotMatch(devopsSource, /decideReview/)

@@ -1,9 +1,10 @@
+from collections import defaultdict
 from datetime import datetime
 import re
 from typing import Any
 
 from fastapi import HTTPException, status
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, defer
 
 from app.models.bug import Bug
 from app.models.devops import (
@@ -14,16 +15,19 @@ from app.models.devops import (
     DevopsJenkinsJob,
     DevopsRepository,
 )
+from app.models.jenkins import JenkinsBinding
 from app.models.requirement import Requirement
 from app.models.task import Task
 from app.models.user import User
+from app.services.jenkins_service import enqueue_automatic, latest_build_statuses, verified_push_jobs
 from app.services.project_team_service import default_tech_lead_id
+from app.services.repository_access import check_project, find_link, scope_repositories
+from app.models.devops_integration import RepositoryLink
+from app.services.review_commit_service import review_result, reviews_for_commits
 from app.services.work_item_review_service import trigger_linked_work_item_reviews
 from app.views.devops_view import (
     DevopsCommitIngest,
     DevopsJenkinsBuildCreate,
-    DevopsJenkinsJobCreate,
-    DevopsJenkinsJobUpdate,
     DevopsRepositoryCreate,
     DevopsRepositoryUpdate,
     DevopsReviewRequest,
@@ -36,8 +40,9 @@ REFERENCE_PATTERNS = (
 )
 
 
-def list_repositories(db: Session) -> list[DevopsRepository]:
-    return db.query(DevopsRepository).filter(DevopsRepository.deleted == 0).order_by(DevopsRepository.id.desc()).all()
+def list_repositories(db: Session, actor=None) -> list[DevopsRepository]:
+    query = db.query(DevopsRepository).filter(DevopsRepository.deleted == 0).order_by(DevopsRepository.id.desc())
+    return scope_repositories(db, query, DevopsRepository.id, actor).all()
 
 
 def create_repository(db: Session, payload: DevopsRepositoryCreate) -> DevopsRepository:
@@ -50,6 +55,8 @@ def create_repository(db: Session, payload: DevopsRepositoryCreate) -> DevopsRep
 
 def update_repository(db: Session, repository_id: int, payload: DevopsRepositoryUpdate) -> DevopsRepository:
     repo = _get_repository(db, repository_id)
+    if find_link(db, repo.id):
+        raise HTTPException(409, "已接入的仓库请从项目关联中管理")
     for field, value in payload.model_dump(exclude_unset=True).items():
         setattr(repo, field, value)
     db.commit()
@@ -59,25 +66,16 @@ def update_repository(db: Session, repository_id: int, payload: DevopsRepository
 
 def delete_repository(db: Session, repository_id: int) -> None:
     repo = _get_repository(db, repository_id)
+    if find_link(db, repo.id):
+        raise HTTPException(409, "仓库已关联项目，请停用关联以保留交付历史")
     repo.deleted = 1
     repo.delete_time = datetime.now()
     db.commit()
 
 
-def list_jenkins_jobs(db: Session) -> list[DevopsJenkinsJob]:
-    return db.query(DevopsJenkinsJob).filter(DevopsJenkinsJob.deleted == 0).order_by(DevopsJenkinsJob.id.desc()).all()
-
-
-def list_jenkins_builds(db: Session, job_id: int | None = None, commit_sha: str | None = None) -> list[DevopsJenkinsBuild]:
-    query = db.query(DevopsJenkinsBuild)
-    if job_id:
-        query = query.filter(DevopsJenkinsBuild.job_id == job_id)
-    if commit_sha:
-        query = query.filter(DevopsJenkinsBuild.commit_sha == commit_sha)
-    return query.order_by(DevopsJenkinsBuild.id.desc()).limit(200).all()
-
-
 def create_jenkins_build(db: Session, payload: DevopsJenkinsBuildCreate) -> DevopsJenkinsBuild:
+    if payload.job_id and db.query(JenkinsBinding).filter_by(job_id=payload.job_id).first():
+        raise HTTPException(409, "已关联的 Job 通过 Jenkins 接口同步构建记录")
     data = payload.model_dump()
     data["commit_id"] = _commit_id_for_sha(db, data.get("commit_sha"))
     build = (
@@ -114,7 +112,11 @@ def ingest_jenkins_webhook(db: Session, payload: dict[str, Any]) -> DevopsJenkin
         or payload.get("build", {}).get("full_url")
         or datetime.now().timestamp()
     )
+    if _bound_job_name(db, job_name):
+        raise HTTPException(409, "已关联的 Job 通过 Jenkins 接口同步构建记录")
     job = _find_jenkins_job_by_name(db, job_name)
+    if not job or not job.enabled:
+        raise HTTPException(404, "未找到已启用的历史 Jenkins Job")
     status_value = payload.get("status") or payload.get("result") or payload.get("build", {}).get("status") or "running"
     commit_sha = (
         payload.get("commit_sha")
@@ -125,7 +127,7 @@ def ingest_jenkins_webhook(db: Session, payload: dict[str, Any]) -> DevopsJenkin
     return create_jenkins_build(
         db,
         DevopsJenkinsBuildCreate(
-            job_id=job.id if job else None,
+            job_id=job.id,
             job_name=job_name,
             build_number=build_number,
             build_url=payload.get("build_url") or payload.get("url") or payload.get("build", {}).get("full_url"),
@@ -141,52 +143,103 @@ def ingest_jenkins_webhook(db: Session, payload: dict[str, Any]) -> DevopsJenkin
     )
 
 
-def create_jenkins_job(db: Session, payload: DevopsJenkinsJobCreate) -> DevopsJenkinsJob:
-    job = DevopsJenkinsJob(**payload.model_dump())
-    db.add(job)
-    db.commit()
-    db.refresh(job)
-    return job
-
-
-def update_jenkins_job(db: Session, job_id: int, payload: DevopsJenkinsJobUpdate) -> DevopsJenkinsJob:
-    job = _get_jenkins_job(db, job_id)
-    for field, value in payload.model_dump(exclude_unset=True).items():
-        setattr(job, field, value)
-    db.commit()
-    db.refresh(job)
-    return job
+def _bound_job_name(db: Session, name: str) -> bool:
+    return (db.query(DevopsJenkinsJob.id)
+            .join(JenkinsBinding, JenkinsBinding.job_id == DevopsJenkinsJob.id)
+            .filter(DevopsJenkinsJob.job_name == name, DevopsJenkinsJob.deleted == 0).first()) is not None
 
 
 def delete_jenkins_job(db: Session, job_id: int) -> None:
+    from app.services.delivery_service import guard_job
+    guard_job(db, job_id)
     job = _get_jenkins_job(db, job_id)
+    binding = db.query(JenkinsBinding).filter_by(job_id=job_id).one_or_none()
+    if binding:
+        binding.webhook_token_encrypted = None
     job.deleted = 1
     job.delete_time = datetime.now()
     db.commit()
 
 
-def list_commits(db: Session, object_type: str | None = None, object_id: int | None = None) -> list[DevopsCommit]:
-    query = db.query(DevopsCommit).filter(DevopsCommit.deleted == 0)
+def list_commits(db: Session, actor: User, object_type: str | None = None,
+                 object_id: int | None = None) -> list[dict[str, Any]]:
+    query = db.query(DevopsCommit).options(
+        defer(DevopsCommit.diff_text), defer(DevopsCommit.diff_json), defer(DevopsCommit.raw_payload)
+    ).filter(DevopsCommit.deleted == 0)
     if object_type and object_id:
         query = query.join(DevopsCommitLink, DevopsCommitLink.commit_id == DevopsCommit.id).filter(
             DevopsCommitLink.object_type == object_type,
             DevopsCommitLink.object_id == object_id,
         )
-    return query.order_by(DevopsCommit.committed_at.desc(), DevopsCommit.id.desc()).all()
+    query = scope_repositories(db, query, DevopsCommit.repository_id, actor)
+    commits = query.order_by(DevopsCommit.committed_at.desc(), DevopsCommit.id.desc()).all()
+    return _commit_summaries(db, commits, actor)
 
 
-def get_commit_detail(db: Session, commit_id: int) -> dict[str, Any]:
+def _commit_summaries(db: Session, commits: list[DevopsCommit], actor: User) -> list[dict[str, Any]]:
+    if not commits:
+        return []
+    ids = [commit.id for commit in commits]
+    links = defaultdict(dict)
+    for link in db.query(DevopsCommitLink).filter(DevopsCommitLink.commit_id.in_(ids)).order_by(DevopsCommitLink.id):
+        links[link.commit_id][(link.object_type, link.object_id)] = "unsubmitted"
+    reviews = reviews_for_commits(db, ids)
+    builds = latest_build_statuses(db, actor, ids)
+    projects = dict(db.query(RepositoryLink.repository_id, RepositoryLink.project_id)
+                    .filter(RepositoryLink.repository_id.in_({c.repository_id for c in commits if c.repository_id})).all())
+    diffs = {r.id for r in db.query(DevopsCommit.id).filter(
+        DevopsCommit.id.in_(ids), (DevopsCommit.diff_text != "") | (DevopsCommit.diff_json.isnot(None)
+                                                                    & (DevopsCommit.diff_json != "null")))}
+    summaries = []
+    for commit in commits:
+        summary = _commit_to_dict(commit)
+        linked = links[commit.id]
+        rounds = reviews.get(commit.id, {})
+        for key, review in rounds.items():
+            linked[key] = "pending" if review.status == "open" else review.status
+        if rounds:
+            # Historical rounds can predate synchronization of the commit fields.
+            status_value, decision = review_result(list(rounds.values()))
+            summary.update(
+                review_status=status_value,
+                reviewer_id=decision.decision_by_id if decision else None,
+                review_time=decision.decision_at if decision else None,
+                review_remark=decision.remark if decision else None,
+            )
+        elif commit.review_status == "pending":
+            summary["review_status"] = "unsubmitted" if linked else "unlinked"
+        summary["links"] = [
+            {"object_type": kind, "object_id": item_id, "review_status": state}
+            for (kind, item_id), state in linked.items()
+        ]
+        summary["build_status"] = builds.get(commit.id)
+        summary["project_id"] = projects.get(commit.repository_id)
+        summary["has_diff"] = commit.id in diffs
+        summaries.append(summary)
+    return summaries
+
+
+def get_commit_detail(db: Session, commit_id: int, actor: User) -> dict[str, Any]:
     commit = _get_commit(db, commit_id)
+    link = find_link(db, commit.repository_id)
+    if link:
+        check_project(db, link.project_id, actor, writable=False)
     return {
-        **_commit_to_dict(commit),
+        **_commit_summaries(db, [commit], actor)[0],
         "diff_text": commit.diff_text,
         "diff_json": commit.diff_json,
-        "links": _commit_links(db, commit.id),
     }
 
 
-def ingest_commit(db: Session, payload: DevopsCommitIngest) -> DevopsCommit:
+def ingest_commit(db: Session, payload: DevopsCommitIngest, *, push_jobs: set[int] | None = None,
+                  binding: RepositoryLink | None = None, persist=True) -> DevopsCommit:
     data = payload.model_dump()
+    binding = binding or find_link(db, payload.repository_id)
+    if binding:
+        if not binding.enabled or payload.provider != "gitea":
+            raise HTTPException(409, "接入已停用或仓库平台不匹配")
+        check_project(db, binding.project_id)
+        data["external_project_id"] = str(binding.remote_id)
     data["short_sha"] = data.get("short_sha") or data["commit_sha"][:8]
     data["title"] = data.get("title") or _first_line(data.get("message")) or data["short_sha"]
     commit = (
@@ -199,39 +252,71 @@ def ingest_commit(db: Session, payload: DevopsCommitIngest) -> DevopsCommit:
         .first()
     )
     if commit:
+        if commit.deleted:
+            # Replayed webhooks must not recreate work item reviews for cleared history.
+            return commit
         for field, value in data.items():
+            if value is None or (field in {"diff_text", "diff_json"} and not value):
+                continue
             setattr(commit, field, value)
     else:
         commit = DevopsCommit(**data)
         db.add(commit)
         db.flush()
 
-    links = resolve_commit_references(db, f"{commit.title or ''}\n{commit.message or ''}")
+    links = resolve_commit_references(db, f"{commit.title or ''}\n{commit.message or ''}",
+                                      project_id=binding.project_id if binding else None)
     for link in links:
         _ensure_commit_link(db, commit.id, link["object_type"], link["object_id"])
-    _ensure_review_task(db, commit, links)
-    trigger_linked_work_item_reviews(db, commit, links)
-    db.commit()
-    db.refresh(commit)
+    if not binding:
+        _ensure_review_task(db, commit, links)
+        trigger_linked_work_item_reviews(db, commit, links)
+    if push_jobs:
+        enqueue_automatic(db, commit, "push", push_jobs=push_jobs)
+    if persist:
+        db.commit()
+        db.refresh(commit)
+    else:
+        db.flush()
     return commit
 
 
-def ingest_gitlab_webhook(db: Session, payload: dict[str, Any]) -> list[DevopsCommit]:
-    commits = payload.get("commits") or []
+def ingest_gitlab_webhook(db: Session, payload: dict[str, Any], *, webhook_token=None) -> list[DevopsCommit]:
     project = payload.get("project") or {}
     repository = payload.get("repository") or {}
+    repo = _find_or_create_repository_from_webhook(db, project, repository)
+    jobs = verified_push_jobs(db, repo.id, webhook_token) if repo else set()
+    return _ingest_push(db, payload, repo, jobs)
+
+
+def ingest_gitea_webhook(db: Session, payload: dict[str, Any], body: bytes, signature: str | None):
+    remote_id = (payload.get("repository") or {}).get("id")
+    repos = db.query(DevopsRepository).filter_by(
+        provider="gitea", external_project_id=str(remote_id), enabled=1, deleted=0,
+    ).all()
+    matches = [(repo, verified_push_jobs(db, repo.id, signature, gitea_body=body)) for repo in repos]
+    verified = [(repo, jobs) for repo, jobs in matches if jobs and not find_link(db, repo.id)]
+    if len(verified) != 1:
+        raise HTTPException(403, "Gitea 签名验证失败或无法唯一确定仓库")
+    repo, jobs = verified[0]
+    if not (payload.get("ref") or "").startswith("refs/heads/"):
+        return []
+    return _ingest_push(db, payload, repo, jobs)
+
+
+def _ingest_push(db, payload, repo, jobs):
+    commits = payload.get("commits") or []
     branch_name = _ref_to_branch(payload.get("ref"))
     result = []
-    repo = _find_or_create_repository_from_webhook(db, project, repository)
     for item in commits:
         author = item.get("author") or {}
         result.append(
             ingest_commit(
                 db,
                 DevopsCommitIngest(
-                    provider="gitlab",
+                    provider=repo.provider if repo else "gitlab",
                     repository_id=repo.id if repo else None,
-                    external_project_id=str(project.get("id")) if project.get("id") is not None else None,
+                    external_project_id=repo.external_project_id if repo else None,
                     commit_sha=item.get("id") or item.get("sha"),
                     short_sha=(item.get("id") or item.get("sha") or "")[:8],
                     branch_name=branch_name,
@@ -245,30 +330,36 @@ def ingest_gitlab_webhook(db: Session, payload: dict[str, Any]) -> list[DevopsCo
                     diff_json=item.get("diffs") or item.get("diff_json"),
                     raw_payload=item,
                 ),
+                push_jobs=jobs if (payload.get("ref") or "").startswith("refs/heads/") else None,
             )
         )
-    return result
+    return [commit for commit in result if not commit.deleted]
 
 
-def resolve_commit_references(db: Session, message: str) -> list[dict[str, int | str]]:
+def resolve_commit_references(db: Session, message: str, *, project_id=None) -> list[dict[str, int | str]]:
     found: list[dict[str, int | str]] = []
     seen = set()
     for object_type, pattern in REFERENCE_PATTERNS:
         for match in pattern.finditer(message or ""):
             object_id = int(match.group(1))
             key = (object_type, object_id)
-            if key in seen or not _object_exists(db, object_type, object_id):
+            if key in seen or not _object_exists(db, object_type, object_id, project_id):
                 continue
             seen.add(key)
             found.append({"object_type": object_type, "object_id": object_id})
     return found
 
 
-def list_review_tasks(db: Session, status_value: str | None = None) -> list[dict[str, Any]]:
-    query = db.query(DevopsCodeReviewTask).order_by(DevopsCodeReviewTask.id.desc())
+def list_review_tasks(db: Session, status_value: str | None = None, actor=None) -> list[dict[str, Any]]:
+    query = (
+        db.query(DevopsCodeReviewTask)
+        .join(DevopsCommit, DevopsCommit.id == DevopsCodeReviewTask.commit_id)
+        .filter(DevopsCommit.deleted == 0)
+        .order_by(DevopsCodeReviewTask.id.desc())
+    )
     if status_value:
         query = query.filter(DevopsCodeReviewTask.status == status_value)
-    tasks = query.all()
+    tasks = scope_repositories(db, query, DevopsCommit.repository_id, actor).all()
     commit_ids = [item.commit_id for item in tasks]
     commits = {
         item.id: item
@@ -292,6 +383,8 @@ def list_review_tasks(db: Session, status_value: str | None = None) -> list[dict
 
 def mark_commit_reviewed(db: Session, commit_id: int, payload: DevopsReviewRequest) -> DevopsCommit:
     commit = _get_commit(db, commit_id)
+    if _commit_links(db, commit.id) or reviews_for_commits(db, [commit.id]):
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="关联工作项的提交请在代码评审中处理")
     commit.review_status = "reviewed"
     commit.reviewer_id = payload.reviewer_id
     commit.review_time = datetime.now()
@@ -332,7 +425,8 @@ def _commit_id_for_sha(db: Session, commit_sha: str | None) -> int | None:
         return None
     commit = (
         db.query(DevopsCommit)
-        .filter(DevopsCommit.commit_sha == commit_sha, DevopsCommit.deleted == 0)
+        .outerjoin(RepositoryLink, RepositoryLink.repository_id == DevopsCommit.repository_id)
+        .filter(DevopsCommit.commit_sha == commit_sha, DevopsCommit.deleted == 0, RepositoryLink.id.is_(None))
         .first()
     )
     return commit.id if commit else None
@@ -461,11 +555,14 @@ def _fallback_reviewer_user_id(db: Session, exclude_user_id: int | None = None) 
     return row.id if row else None
 
 
-def _object_exists(db: Session, object_type: str, object_id: int) -> bool:
+def _object_exists(db: Session, object_type: str, object_id: int, project_id=None) -> bool:
     model = {"requirement": Requirement, "task": Task, "bug": Bug}.get(object_type)
     if not model:
         return False
-    return db.query(model).filter(model.id == object_id, model.deleted == 0).first() is not None
+    query = db.query(model.id).filter(model.id == object_id, model.deleted == 0)
+    if project_id is not None:
+        query = query.filter(model.project_id == project_id)
+    return query.first() is not None
 
 
 def _commit_links(db: Session, commit_id: int) -> list[dict[str, Any]]:
@@ -531,7 +628,7 @@ def _parse_datetime(value: str | None) -> datetime | None:
 
 
 def _ref_to_branch(ref: str | None) -> str | None:
-    return ref.rsplit("/", 1)[-1] if ref else None
+    return ref.removeprefix("refs/heads/") if ref else None
 
 
 def _first_line(value: str | None) -> str | None:

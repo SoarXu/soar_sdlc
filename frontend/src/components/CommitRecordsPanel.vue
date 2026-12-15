@@ -1,6 +1,13 @@
 <template>
   <el-card shadow="never" class="detail-panel">
-    <template #header>提交记录</template>
+    <template #header>
+      <el-space>
+        <span>提交记录</span>
+        <router-link v-if="projectId" class="table-link" :to="{ name: 'devops', query: {
+          module: 'delivery', tab: 'trace', projectId, objectType, objectId
+        } }">交付追溯</router-link>
+      </el-space>
+    </template>
     <el-empty v-if="!commits.length" description="暂无提交记录" />
     <el-table v-else :data="commits" stripe>
       <el-table-column label="Commit" width="150">
@@ -25,7 +32,7 @@
 </template>
 
 <script setup>
-import { onMounted, ref, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 
 import { fetchDevopsCommit, fetchDevopsCommits } from '../api/devops'
 import CommitDiffViewer from './CommitDiffViewer.vue'
@@ -36,6 +43,7 @@ const props = defineProps({
 })
 
 const commits = ref([])
+const projectId = computed(() => commits.value.find(row => row.project_id)?.project_id)
 const selectedCommit = ref(null)
 const diffDialogVisible = ref(false)
 

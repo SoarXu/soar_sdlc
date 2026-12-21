@@ -69,12 +69,12 @@ class GiteaClient:
         self.headers = {"Authorization": "token " + token, "Content-Type": "application/json"}
         self.opener = build_opener(ProxyHandler({}), _NoRedirect())
 
-    def call(self, path, *, params=None, data=None, raw=False, method=None):
+    def call(self, path, *, params=None, data=None, raw=False, method=None, timeout=5):
         suffix = "?" + urlencode(params) if params else ""
         request = Request(self.base + path + suffix, headers=self.headers,
                           data=json.dumps(data).encode() if data is not None else None, method=method)
         try:
-            with self.opener.open(request, timeout=5) as response:
+            with self.opener.open(request, timeout=timeout) as response:
                 limit = 1_048_576 if raw else 4_194_304
                 data = response.read(limit + 1)
                 if len(data) > limit:
@@ -89,9 +89,54 @@ class GiteaClient:
             exc.close()
             if exc.code == 404:
                 raise HTTPException(404, "Gitea 仓库或记录不存在，或账号无权访问") from None
+            if exc.code in (401, 403):
+                raise HTTPException(403, f"Gitea 认证失败或权限不足（HTTP {exc.code}），请检查令牌及仓库权限") from None
+            if exc.code == 409 and path.endswith("/branches") and request.get_method() == "POST":
+                raise HTTPException(409, "Gitea 分支已存在，请刷新列表或更换名称") from None
+            if exc.code == 422:
+                raise HTTPException(422, "Gitea 拒绝了请求，请检查提交的参数") from None
             raise HTTPException(502, f"Gitea 请求失败（HTTP {exc.code}），请检查连接和令牌权限") from None
-        except (OSError, HttpIOError, ValueError):
-            raise HTTPException(502, "Gitea 无法访问或响应异常，请核对平台地址") from None
+        except (OSError, HttpIOError) as exc:
+            if isinstance(getattr(exc, "reason", exc), TimeoutError):
+                raise HTTPException(504, "Gitea 请求超时，请稍后核对远端结果") from None
+            raise HTTPException(502, "Gitea 连接失败或中断，请检查网络和平台地址") from None
+        except ValueError:
+            raise HTTPException(502, "Gitea 响应格式异常") from None
+
+    def create_branch(self, name, *, new_branch_name, old_branch_name):
+        path = repo_path(name) + "/branches"
+        target = path + "/" + quote(new_branch_name, safe="")
+        # A pre-existing branch must never be credited to a timed-out request.
+        try:
+            self.call(target)
+        except HTTPException as exc:
+            if exc.status_code != 404:
+                raise
+        else:
+            raise HTTPException(409, "Gitea 分支已存在，请刷新列表或更换名称")
+
+        try:
+            result = self.call(path, timeout=30, data={
+                "new_branch_name": new_branch_name, "old_branch_name": old_branch_name,
+            })
+            if (not isinstance(result, dict) or result.get("name") != new_branch_name
+                    or not isinstance(result.get("commit"), dict) or not result["commit"].get("id")):
+                raise HTTPException(502, "Gitea 响应格式异常")
+            return result
+        except HTTPException as exc:
+            if exc.status_code not in (502, 504):
+                raise
+            # A push can finish after the connection closes. Never replay the POST.
+            try:
+                branch = self.call(target)
+                base = self.call(path + "/" + quote(old_branch_name, safe=""))
+                if (branch["name"] == new_branch_name and base["name"] == old_branch_name
+                        and check_sha(branch["commit"]["id"]) == check_sha(base["commit"]["id"])):
+                    return branch
+            except (HTTPException, KeyError, TypeError):
+                pass
+            reason = "请求超时" if exc.status_code == 504 else "响应异常"
+            raise HTTPException(exc.status_code, f"Gitea {reason}，未能确认分支是否创建，请先刷新分支列表") from None
 
     def repository(self, remote_id):
         data = self.call(f"/repositories/{remote_id}")

@@ -32,6 +32,9 @@ def _extract(payload, event):
         return None
     branch = check_branch(ref.removeprefix("refs/heads/"))
     rows = payload.get("commits") or []
+    # A new ref with no commits points to existing history, not a new tip to fetch.
+    if not rows and payload.get("before") in ("0" * 40, "0" * 64):
+        return None
     if not isinstance(rows, list) or len(rows) > 100:
         raise HTTPException(422, "推送包含过多提交，请分批同步")
     commits = []

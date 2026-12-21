@@ -5,6 +5,7 @@ from sqlalchemy.orm import Session
 
 from app.models.bug import Bug
 from app.models.devops import DevopsCommit, DevopsCommitLink, WorkItemReviewRound
+from app.models.devops_integration import DeliveryAction, RepositoryLink
 from app.models.project_member import ProjectMember
 from app.models.requirement import Requirement
 from app.models.task import Task
@@ -12,7 +13,10 @@ from app.models.user import User
 from app.models.workflow_definition import WorkflowTransition
 from app.services import workflow_runtime_service
 from app.services.default_workflow_template_service import reconcile_legacy_review_handler
-from app.services.review_commit_service import attach_commit, reviews_for_commits, round_commit_ids, sync_commit_reviews
+from app.services.repository_access import record
+from app.services.review_commit_service import (
+    attach_commit, attach_commits, project_review_commits, reviews_for_commits, round_commit_ids, sync_commit_reviews,
+)
 from app.views.workflow_runtime_view import WorkflowTransitionExecuteRequest
 
 
@@ -172,34 +176,46 @@ def get_review_context(
     object_id: int,
     actor: User | None,
 ) -> dict:
-    review_round = _open_round(db, object_type, object_id)
-    if not review_round:
-        item = _get_item(db, object_type, object_id)
-        if not item:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="未找到待评审的工作项")
-        if not _has_review_decisions(db, item):
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="未找到待评审的工作项")
-        if not _can_review(db, object_type, item, actor):
-            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="仅具有当前工作流评审权限的用户可以查看代码评审")
+    item = _get_item(db, object_type, object_id)
+    review_round = _active_round(db, object_type, object_id)
+    if not item or (not review_round and not _has_review_decisions(db, item)):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="未找到待评审的工作项")
+    if not _can_review(db, object_type, item, actor):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="仅具有当前工作流评审权限的用户可以查看代码评审")
+
+    recovering = review_round is None
+    if recovering:
         review_round = WorkItemReviewRound(
             object_type=object_type,
             object_id=object_id,
-            latest_commit_id=_latest_linked_commit_id(db, object_type, object_id),
             reviewer_id=actor.id,
             status="open",
             active_key="open",
         )
         db.add(review_round)
+        db.flush()
+    ids = round_commit_ids(db, review_round)
+    # Old workbench submissions lacked both a snapshot and the review.submit audit
+    # entry. New empty rounds are intentional and must stay empty even for same-second pushes.
+    if not ids and (recovering or not db.query(DeliveryAction.id).filter(
+        DeliveryAction.project_id == item.project_id, DeliveryAction.action == "review.submit",
+        DeliveryAction.details["review_id"].as_integer() == review_round.id,
+    ).first()):
+        commits = project_review_commits(db, item.project_id, object_type, object_id, linked_by=review_round.create_time)
+        ids = list(commits)
+        if recovering and not ids:
+            legacy_id = _latest_unbound_commit_id(db, object_type, object_id)
+            if legacy_id:
+                ids = [legacy_id]
+        if ids:
+            attach_commits(db, review_round, ids)
+            record(db, item.project_id, commits.get(ids[0]), actor, "review.recover",
+                   review_id=review_round.id, commit_ids=ids)
+            recovering = True
+    if recovering:
         db.commit()
         db.refresh(review_round)
-    else:
-        item = _get_item(db, object_type, object_id)
-        if not item:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="未找到被评审的工作项")
-        if not _can_review(db, object_type, item, actor):
-            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="仅具有当前工作流评审权限的用户可以查看代码评审")
 
-    ids = round_commit_ids(db, review_round)
     by_id = {
         row.id: row
         for row in db.query(DevopsCommit).filter(DevopsCommit.id.in_(ids), DevopsCommit.deleted == 0)
@@ -256,18 +272,6 @@ def _active_round(db: Session, object_type: str, object_id: int) -> WorkItemRevi
             WorkItemReviewRound.status == "open",
         )
         .with_for_update()
-        .first()
-    )
-
-
-def _open_round(db: Session, object_type: str, object_id: int) -> WorkItemReviewRound | None:
-    return (
-        db.query(WorkItemReviewRound)
-        .filter(
-            WorkItemReviewRound.object_type == object_type,
-            WorkItemReviewRound.object_id == object_id,
-            WorkItemReviewRound.status == "open",
-        )
         .first()
     )
 
@@ -355,11 +359,13 @@ def _has_review_decisions(db: Session, item) -> bool:
     return action_keys == {"approve_review", "reject_review"}
 
 
-def _latest_linked_commit_id(db: Session, object_type: str, object_id: int) -> int | None:
+def _latest_unbound_commit_id(db: Session, object_type: str, object_id: int) -> int | None:
     row = (
         db.query(DevopsCommit.id)
         .join(DevopsCommitLink, DevopsCommitLink.commit_id == DevopsCommit.id)
+        .outerjoin(RepositoryLink, RepositoryLink.repository_id == DevopsCommit.repository_id)
         .filter(
+            RepositoryLink.id.is_(None),
             DevopsCommitLink.object_type == object_type,
             DevopsCommitLink.object_id == object_id,
             DevopsCommit.deleted == 0,

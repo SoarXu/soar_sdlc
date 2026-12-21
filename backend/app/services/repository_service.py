@@ -4,6 +4,7 @@ import secrets
 
 from cryptography.fernet import InvalidToken
 from fastapi import HTTPException
+from sqlalchemy import or_
 from sqlalchemy.exc import IntegrityError
 
 from app.core.security import SecretConfigurationError, decrypt_integration_secret, encrypt_integration_secret
@@ -11,11 +12,12 @@ from app.models.devops import DevopsCommit, DevopsCommitLink, DevopsGitPlatformC
 from app.models.devops_integration import ChangeRequest, DeliveryAction, RepositoryLink
 from app.models.jenkins import JenkinsBinding
 from app.models.project import Project
+from app.models.workflow_definition import WorkflowState
 from app.services import devops_service, work_item_review_service
 from app.services.gitea_client import GiteaClient, check_branch, check_sha, repo_path, validated_root
 from app.services.project_permission_service import can_manage_project, visible_project_ids
 from app.services.repository_access import check_project, find_link, record, remote_for, require_link
-from app.services.review_commit_service import attach_commit, reviews_for_commits, round_commit_ids
+from app.services.review_commit_service import attach_commits, project_review_commits, reviews_for_commits, round_commit_ids
 from app.views.devops_view import DevopsCommitIngest
 
 
@@ -166,7 +168,9 @@ def save_commit(db, client, link, item, branch, *, jobs=None, extra_message=""):
         committed_at=devops_service._parse_datetime(author.get("date") or item.get("timestamp")),
         diff_text=diff, web_url=client.base.removesuffix("/api/v1") + repo_path(link.full_name).removeprefix("/repos") + "/commit/" + sha,
     ), binding=link, push_jobs=jobs, persist=False)
-    for ref in devops_service.resolve_commit_references(db, branch + "\n" + extra_message, project_id=link.project_id):
+    # A sync can traverse another branch's history. Only infer links on first registration.
+    reference_text = extra_message if prior else branch + "\n" + extra_message
+    for ref in devops_service.resolve_commit_references(db, reference_text, project_id=link.project_id):
         devops_service._ensure_commit_link(db, row.id, ref["object_type"], ref["object_id"])
     db.flush()
     return row
@@ -195,6 +199,32 @@ def fetch_diff(db, actor, commit_id):
     return {"has_diff": bool(commit.diff_text)}
 
 
+def commit_link_options(db, actor, commit_id, kind, keyword, page, page_size):
+    # Keep the commit's diff and the work items' descriptions out of the picker.
+    commit = db.query(DevopsCommit.repository_id).filter_by(id=commit_id, deleted=0).one_or_none()
+    if commit is None:
+        raise HTTPException(404, "Commit not found")
+    link = require_link(db, commit.repository_id, actor, manage=True)
+    model = work_item_review_service.MODEL_BY_TYPE[kind]
+    query = db.query(model.id, model.title).filter_by(project_id=link.project_id, deleted=0)
+    term = keyword.strip()
+    if term:
+        pattern = dict(devops_service.REFERENCE_PATTERNS)[kind]
+        match = pattern.fullmatch(term)
+        number = match.group(1) if match else term.removeprefix("#")
+        title_match = model.title.contains(term, autoescape=True)
+        if number.isdecimal() and int(number) <= 2**63 - 1:
+            exact_id = model.id == int(number)
+            query = query.filter(or_(exact_id, title_match)).order_by(exact_id.desc())
+        else:
+            query = query.filter(title_match)
+    total = query.order_by(None).count()
+    rows = (query.outerjoin(WorkflowState, WorkflowState.id == model.current_state_id)
+            .add_columns(WorkflowState.status_name).order_by(model.id.desc())
+            .offset((page - 1) * page_size).limit(page_size).all())
+    return {"items": [dict(row._mapping) for row in rows], "total": total, "page": page, "page_size": page_size}
+
+
 def edit_reference(db, actor, commit_id, kind, item_id, *, remove=False):
     commit = devops_service._get_commit(db, commit_id)
     link = require_link(db, commit.repository_id, actor, manage=True, lock=True)
@@ -217,19 +247,12 @@ def edit_reference(db, actor, commit_id, kind, item_id, *, remove=False):
     return {"linked": not remove}
 
 
-def submit_commits(db, actor, kind, item_id, ids):
-    model = work_item_review_service.MODEL_BY_TYPE.get(kind)
-    item = db.get(model, item_id) if model else None
-    if not item or item.deleted:
+def submit_commits(db, actor, kind, item_id, ids=None):
+    # Serialize the workbench, Git and pull-request entry points on the same item.
+    item = work_item_review_service._get_item(db, kind, item_id)
+    if not item:
         raise HTTPException(404, "工作项不存在")
     check_project(db, item.project_id, actor)
-    commits = (db.query(DevopsCommit).join(DevopsCommitLink, DevopsCommitLink.commit_id == DevopsCommit.id)
-               .join(RepositoryLink, RepositoryLink.repository_id == DevopsCommit.repository_id)
-               .filter(DevopsCommitLink.object_type == kind, DevopsCommitLink.object_id == item_id,
-                       RepositoryLink.project_id == item.project_id, RepositoryLink.enabled.is_(True),
-                       DevopsCommit.deleted == 0, DevopsCommit.id.in_(ids)).all())
-    if len(set(ids)) != len(commits):
-        raise HTTPException(409, "只能提交当前项目中已关联此工作项的有效提交")
     active = work_item_review_service._active_round(db, kind, item_id)
     if active:
         mine = db.query(DeliveryAction.id).filter(
@@ -238,11 +261,20 @@ def submit_commits(db, actor, kind, item_id, ids):
         ).first()
         if not mine and not can_manage_project(db, item.project_id, actor):
             raise HTTPException(403, "当前工作项已提交评审")
-        if set(ids).issubset(round_commit_ids(db, active)):
+        if ids is None or set(ids).issubset(round_commit_ids(db, active)):
             return active
-        raise HTTPException(409, "工作项已有进行中的评审，请先处理该轮评审")
+        raise HTTPException(409, "该工作项正在评审，所选提交未包含在本轮中，请在本轮结束后提审")
+
+    # No body is the original workbench command. Only Git and PR selections specify an exact scope.
+    commits = project_review_commits(db, item.project_id, kind, item_id, ids=ids)
+    if ids is not None and (not ids or len(set(ids)) != len(commits)):
+        raise HTTPException(409, "只能提交当前项目中已关联此工作项的有效提交")
+    if ids is None and len(commits) > 100:
+        raise HTTPException(422, "本轮最多可评审 100 条提交，请选择需要评审的提交")
+
     review = work_item_review_service.submit_work_item_review(db, kind, item_id, actor)
-    for commit_id in dict.fromkeys(ids):
-        attach_commit(db, review, commit_id)
-    record(db, item.project_id, commits[0].repository_id, actor, "review.submit", review_id=review.id, commit_ids=ids)
+    attach_commits(db, review, list(commits))
+    repositories = set(commits.values())
+    record(db, item.project_id, next(iter(repositories)) if len(repositories) == 1 else None, actor,
+           "review.submit", review_id=review.id, commit_ids=list(commits))
     return review

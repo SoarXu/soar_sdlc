@@ -289,18 +289,25 @@ def list_work_item_reviews(
     return work_item_review_service.list_open_review_rounds(db, current_user.id)
 
 
+def _review_db(db: Session = Depends(get_db)) -> Session:
+    # Set this before authentication starts the request's transaction. Upon acquiring
+    # a lock, see the other submitter's snapshot or the other reviewer's decision.
+    if db.get_bind().dialect.name == "mysql":
+        db.connection(execution_options={"isolation_level": "READ COMMITTED"})
+    return db
+
+
 @router.post("/work-item-reviews/{object_type}/{object_id}/submit", response_model=WorkItemReviewRoundRead)
 def submit_work_item_review(
     object_type: str,
     object_id: int,
     selection: ReviewSelection | None = None,
-    db: Session = Depends(get_db),
+    db: Session = Depends(_review_db),
     current_user=Depends(get_current_user),
 ):
-    if selection:
-        review_round = repository_service.submit_commits(db, current_user, object_type, object_id, selection.commit_ids)
-    else:
-        review_round = work_item_review_service.submit_work_item_review(db, object_type, object_id, current_user)
+    review_round = repository_service.submit_commits(
+        db, current_user, object_type, object_id, selection.commit_ids if selection else None,
+    )
     db.commit()
     db.refresh(review_round)
     return review_round
@@ -316,19 +323,11 @@ def get_work_item_review_context(
     return work_item_review_service.get_review_context(db, object_type, object_id, current_user)
 
 
-def _review_decision_db(db: Session = Depends(get_db)) -> Session:
-    # Set this before authentication starts the request's transaction. After waiting
-    # for a shared commit lock, aggregation must see other reviewers' committed votes.
-    if db.get_bind().dialect.name == "mysql":
-        db.connection(execution_options={"isolation_level": "READ COMMITTED"})
-    return db
-
-
 @router.post("/work-item-reviews/{review_round_id}/decision", response_model=WorkItemReviewRoundRead)
 def decide_work_item_review(
     review_round_id: int,
     payload: WorkItemReviewDecisionRequest,
-    db: Session = Depends(_review_decision_db),
+    db: Session = Depends(_review_db),
     current_user=Depends(get_current_user),
 ):
     return work_item_review_service.decide_review_round(

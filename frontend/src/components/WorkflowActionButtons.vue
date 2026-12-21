@@ -24,11 +24,20 @@
       </template>
     </el-dropdown>
 
+    <ReviewCommitPicker
+      v-if="reviewPicker"
+      :targets="[reviewPicker.target]"
+      :commits="reviewPicker.candidates"
+      :saving="Boolean(submittingAction)"
+      @close="reviewPicker = null"
+      @submit="(_, ids) => submitReview(reviewPicker.action, ids)"
+    />
     <WorkItemReviewDialog
       v-model:visible="reviewDialogVisible"
       :object-type="objectType"
       :object-id="objectId"
       @decided="handleReviewDecided"
+      @stale="handleReviewDecided"
     />
 
     <el-dialog v-model="dialogVisible" :title="dialogTitle" width="640px" append-to-body>
@@ -208,7 +217,9 @@ import { executeWorkflowTransition, fetchWorkflowTransitions } from '../api/work
 import { fetchUsers } from '../api/users'
 import { createWorkItemComment } from '../api/workItemComments'
 import { showActionError } from '../utils/actionFeedback'
-import { submitWorkItemReview } from '../api/devops'
+import { fetchDevopsCommits, repositoryLinks, submitWorkItemReview } from '../api/devops'
+import { workbenchReviewScope } from './devops/reviewSubmission'
+import ReviewCommitPicker from './devops/ReviewCommitPicker.vue'
 import WorkItemCommentComposer from './WorkItemCommentComposer.vue'
 import WorkItemReviewDialog from './WorkItemReviewDialog.vue'
 import { isDelegateReasonRequiredError } from '../utils/permissions'
@@ -250,6 +261,8 @@ const blockerDialogVisible = ref(false)
 const blockerDetail = ref({ counts: {}, items: [] })
 const blockerTypeFilter = ref('all')
 const reviewDialogVisible = ref(false)
+const reviewPicker = ref(null)
+watch(() => [props.objectType, props.objectId], () => { reviewPicker.value = null })
 
 const actions = computed(() => props.transitions ?? loadedTransitions.value)
 const reviewAwareActions = computed(() => normalizeReviewActions(actions.value))
@@ -453,14 +466,34 @@ async function openAction(action) {
   await submitAction(action)
 }
 
-async function submitReview(action) {
+async function submitReview(action, ids) {
+  if (submittingAction.value) return
   submittingAction.value = action.transition_id
+  const target = { object_type: props.objectType, object_id: props.objectId }
   try {
-    const { data } = await submitWorkItemReview(props.objectType, props.objectId)
+    if (!ids) {
+      const { candidates, active } = await workbenchReviewScope(target, fetchDevopsCommits, repositoryLinks)
+      if (props.objectType !== target.object_type || props.objectId !== target.object_id) return
+      if (active) {
+        ElMessage.info('该工作项已提交评审，已刷新评审状态')
+        await handleReviewDecided()
+        return
+      }
+      if (candidates.length > 1) {
+        reviewPicker.value = { action, target, candidates }
+        return
+      }
+      if (candidates.length === 1) ids = [candidates[0].id]
+    }
+    const { data } = await submitWorkItemReview(target.object_type, target.object_id, ids)
+    reviewPicker.value = null
     ElMessage.success('提交评审成功')
-    emit('executed', data)
-    if (props.autoLoad && props.objectId) await loadTransitions()
+    await handleReviewDecided(data)
   } catch (error) {
+    if (error.response?.status === 409) {
+      reviewPicker.value = null
+      await handleReviewDecided()
+    }
     showActionError(error, '提交评审失败')
   } finally {
     submittingAction.value = ''

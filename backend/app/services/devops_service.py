@@ -4,6 +4,7 @@ import re
 from typing import Any
 
 from fastapi import HTTPException, status
+from sqlalchemy import tuple_
 from sqlalchemy.orm import Session, defer
 
 from app.models.bug import Bug
@@ -14,6 +15,7 @@ from app.models.devops import (
     DevopsJenkinsBuild,
     DevopsJenkinsJob,
     DevopsRepository,
+    WorkItemReviewRound,
 )
 from app.models.jenkins import JenkinsBinding
 from app.models.requirement import Requirement
@@ -183,6 +185,14 @@ def _commit_summaries(db: Session, commits: list[DevopsCommit], actor: User) -> 
     links = defaultdict(dict)
     for link in db.query(DevopsCommitLink).filter(DevopsCommitLink.commit_id.in_(ids)).order_by(DevopsCommitLink.id):
         links[link.commit_id][(link.object_type, link.object_id)] = "unsubmitted"
+    # A later push can be linked to an item without being part of its open round.
+    targets = {key for refs in links.values() for key in refs}
+    active = {
+        (row.object_type, row.object_id): row.id
+        for row in db.query(WorkItemReviewRound.object_type, WorkItemReviewRound.object_id, WorkItemReviewRound.id)
+        .filter(WorkItemReviewRound.status == "open",
+                tuple_(WorkItemReviewRound.object_type, WorkItemReviewRound.object_id).in_(targets))
+    } if targets else {}
     reviews = reviews_for_commits(db, ids)
     builds = latest_build_statuses(db, actor, ids)
     projects = dict(db.query(RepositoryLink.repository_id, RepositoryLink.project_id)
@@ -208,10 +218,12 @@ def _commit_summaries(db: Session, commits: list[DevopsCommit], actor: User) -> 
             )
         elif commit.review_status == "pending":
             summary["review_status"] = "unsubmitted" if linked else "unlinked"
-        summary["links"] = [
-            {"object_type": kind, "object_id": item_id, "review_status": state}
-            for (kind, item_id), state in linked.items()
-        ]
+        summary["links"] = []
+        for key, state in linked.items():
+            ref = {"object_type": key[0], "object_id": key[1], "review_status": state}
+            if state in {"unsubmitted", "rejected"} and key in active:
+                ref["active_review_id"] = active[key]
+            summary["links"].append(ref)
         summary["build_status"] = builds.get(commit.id)
         summary["project_id"] = projects.get(commit.repository_id)
         summary["has_diff"] = commit.id in diffs
@@ -255,6 +267,8 @@ def ingest_commit(db: Session, payload: DevopsCommitIngest, *, push_jobs: set[in
         if commit.deleted:
             # Replayed webhooks must not recreate work item reviews for cleared history.
             return commit
+        if binding and commit.branch_name:
+            data.pop("branch_name", None)
         for field, value in data.items():
             if value is None or (field in {"diff_text", "diff_json"} and not value):
                 continue

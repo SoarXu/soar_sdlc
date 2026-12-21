@@ -31,8 +31,11 @@ class SyncCommits(Input):
     limit: int = Field(default=20, ge=1, le=50)
 
 
+WorkItemType = Literal["requirement", "task", "bug"]
+
+
 class WorkItemReference(Input):
-    object_type: Literal["requirement", "task", "bug"]
+    object_type: WorkItemType
     object_id: int = Field(gt=0)
 
 

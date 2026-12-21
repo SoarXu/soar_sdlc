@@ -30,7 +30,7 @@ def create_branch(db, rid, actor, data):
     link = require_link(db, rid, actor, manage=True)
     source = remote_for(db, link)
     params = {"new_branch_name": check_branch(data.name), "old_branch_name": check_branch(data.source)}
-    branch = source.call(repo_path(link.full_name) + "/branches", data=params)
+    branch = source.create_branch(link.full_name, **params)
     record(db, link.project_id, rid, actor, "branch.create", **params)
     db.commit()
     return {"name": branch["name"], "sha": (branch.get("commit") or {}).get("id")}
@@ -196,7 +196,7 @@ def create_pull(db, rid, actor, data):
     client = remote_for(db, link)
     if check_branch(data.head) == check_branch(data.base):
         raise HTTPException(422, "源分支和目标分支不能相同")
-    remote = client.call(repo_path(link.full_name) + "/pulls", data=data.model_dump())
+    remote = client.call(repo_path(link.full_name) + "/pulls", data=data.model_dump(), timeout=30)
     pr = _snapshot(db, link, client, remote, trigger=True)
     record(db, link.project_id, rid, actor, "pull.create", number=pr.number)
     db.commit()

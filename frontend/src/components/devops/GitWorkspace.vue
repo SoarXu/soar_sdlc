@@ -64,15 +64,15 @@
           <el-table-column label="关联工作项" min-width="150">
             <template #default="{ row }">
               <div v-if="row.links?.length" class="commit-links">
-                <router-link
-                  v-for="link in row.links"
-                  :key="`${link.object_type}-${link.object_id}`"
-                  :to="workItemRoute(link)"
-                  :title="reviewStatusLabel(link.review_status)"
-                >{{ typeLabel(link.object_type) }} #{{ link.object_id }}</router-link>
+                <span v-for="link in row.links" :key="reviewKey(link)">
+                  <router-link :to="workItemRoute(link)" :title="reviewStatusLabel(link.review_status)">
+                    {{ typeLabel(link.object_type) }} #{{ link.object_id }}
+                  </router-link>
+                  <small v-if="waitingForRound(link)" title="工作项正在评审，本次提交可在下一轮提审">本轮未包含</small>
+                </span>
               </div>
-              <span v-else-if="!canLink(row)">—</span>
-              <el-button v-if="canLink(row)" link type="primary" @click="linking = row">{{ row.links?.length ? '管理关联' : '关联工作项' }}</el-button>
+              <span v-else-if="!managedLink(row)">—</span>
+              <el-button v-if="managedLink(row)" link type="primary" @click="linking = row">{{ row.links?.length ? '管理关联' : '关联工作项' }}</el-button>
             </template>
           </el-table-column>
           <el-table-column label="评审状态" width="110">
@@ -94,7 +94,8 @@
           <el-table-column label="操作" :width="repoLinks.length ? 164 : 94" fixed="right">
             <template #default="{ row }">
               <el-button link type="primary" @click="openDiff(row)">查看 Diff</el-button>
-              <el-button v-if="row.project_id && readyLinks(row).length" link type="primary" @click="selectReview(row)">提交评审</el-button>
+              <el-button v-if="canSubmit(row)" link type="primary" @click="pickedCommitId = row.id">提交评审</el-button>
+              <el-button v-else-if="reviewFor(row)" link type="primary" @click="openReviewDialog(reviewFor(row), row.id)">进入评审</el-button>
             </template>
           </el-table-column>
         </el-table>
@@ -160,29 +161,13 @@
       <template #footer><el-button @click="commitDialogVisible = false">取消</el-button><el-button type="primary" :loading="saving" @click="submitCommit">保存</el-button></template>
     </el-dialog>
 
-    <CommitLinkDialog v-if="linking" :row="linking" @close="linking = null" @changed="linking = null; loadReviewData()" />
-    <el-dialog v-model="reviewPicker" title="提交评审" width="min(550px, 94vw)">
-      <el-form label-position="top">
-        <el-form-item label="工作项">
-          <el-select v-model="reviewTarget" @change="reviewIds = [pickedCommit.id]">
-            <el-option v-for="item in readyLinks(pickedCommit)" :key="refKey(item)" :value="refKey(item)"
-                       :label="typeLabel(item.object_type) + ' #' + item.object_id" />
-          </el-select>
-        </el-form-item>
-        <el-form-item label="本轮评审包含的提交">
-          <el-checkbox-group v-model="reviewIds" class="review-choices">
-            <el-checkbox v-for="item in reviewCandidates" :key="item.id" :value="item.id">
-              <code>{{ item.short_sha }}</code> {{ item.title }}
-            </el-checkbox>
-          </el-checkbox-group>
-        </el-form-item>
-      </el-form>
-      <small>提交后按原工作流分配评审人。后续推送不会自动加入本轮评审。</small>
-      <template #footer>
-        <el-button @click="reviewPicker = false">取消</el-button>
-        <el-button type="primary" :disabled="!reviewIds.length" :loading="saving" @click="submitReview">确认提交评审</el-button>
-      </template>
-    </el-dialog>
+    <CommitLinkDialog v-if="linking" :key="linking.id" :row="linking" :project-name="managedLink(linking)?.project_name"
+                      :supports-link-options="supportsLinkOptions"
+                      @close="linking = null" @changed="linking = null; loadReviewData()" />
+    <ReviewCommitPicker v-if="pickedCommit && canSubmit(pickedCommit)" :key="pickedCommit.id"
+                        :targets="readyLinks(pickedCommit, activeReviews)" :commits="repositoryCommits"
+                        :initial-commit-id="pickedCommit.id" :saving="saving"
+                        @close="pickedCommitId = null" @submit="submitReview" />
     <el-dialog v-model="diffDialogVisible" title="代码差异" width="min(920px, 94vw)" class="diff-dialog">
       <div v-if="selectedCommit" class="commit-summary">
         <strong>{{ selectedCommit.short_sha || selectedCommit.commit_sha }}</strong>
@@ -199,6 +184,7 @@
       v-model:visible="workItemReviewDialogVisible"
       :object-type="selectedWorkItemReview.object_type"
       :object-id="selectedWorkItemReview.object_id"
+      :initial-commit-id="selectedWorkItemReview.initialCommitId"
       @decided="loadReviewData"
       @stale="loadReviewData"
     />
@@ -234,6 +220,8 @@ import ChangesPanel from './ChangesPanel.vue'
 import CommitDiffViewer from '../CommitDiffViewer.vue'
 import WorkItemReviewDialog from '../WorkItemReviewDialog.vue'
 import CommitLinkDialog from './CommitLinkDialog.vue'
+import ReviewCommitPicker from './ReviewCommitPicker.vue'
+import { activeReviewKeys, readyLinks, reviewKey } from './reviewSubmission'
 import { showActionError } from '../../utils/actionFeedback'
 import { typeLabel } from '../../utils/workbenchViewModel'
 import {
@@ -262,34 +250,44 @@ const repositories = ref([])
 const commits = ref([])
 const repoLinks = ref([])
 const canAdmin = ref(false)
+const supportsLinkOptions = ref(false)
 const linking = ref(null)
-const canLink = row => repoLinks.value.some(l => l.repository_id === row.repository_id && l.enabled && l.can_manage)
+const managedLink = row => repoLinks.value.find(l => l.repository_id === row.repository_id && l.enabled && l.can_manage)
 const repoFilter = ref(Number(route.query.repositoryId) || undefined)
 const visibleCommits = computed(() => commits.value.filter(c => !repoFilter.value || c.repository_id === repoFilter.value))
-const reviewPicker = ref(false)
-const pickedCommit = ref(null)
-const reviewTarget = ref('')
-const reviewIds = ref([])
-const readyLinks = row => (row?.links || []).filter(item => ['unsubmitted', 'rejected'].includes(item.review_status))
-const refKey = item => item.object_type + '-' + item.object_id
-const reviewCandidates = computed(() => commits.value.filter(row => row.repository_id === pickedCommit.value?.repository_id &&
-  readyLinks(row).some(link => refKey(link) === reviewTarget.value)))
-function selectReview(row) {
-  pickedCommit.value = row
-  reviewTarget.value = refKey(readyLinks(row)[0])
-  reviewIds.value = [row.id]
-  reviewPicker.value = true
+const commitsById = computed(() => new Map(commits.value.map((commit) => [commit.id, commit])))
+const workItemReviews = ref([])
+const activeReviews = computed(() => activeReviewKeys(commits.value, workItemReviews.value))
+const reviewByItem = computed(() => new Map(workItemReviews.value.map(review => [reviewKey(review), review])))
+const pickedCommitId = ref(null)
+const pickedCommit = computed(() => commitsById.value.get(pickedCommitId.value))
+const repositoryCommits = computed(() => commits.value.filter(row => row.repository_id === pickedCommit.value?.repository_id))
+function canSubmit(row) {
+  return row.project_id && readyLinks(row, activeReviews.value).length &&
+    repoLinks.value.some(link => link.enabled && link.repository_id === row.repository_id)
 }
-async function submitReview() {
-  const [kind, id] = reviewTarget.value.split('-')
-  const ids = reviewCandidates.value.filter(item => reviewIds.value.includes(item.id)).map(item => item.id).reverse()
+function waitingForRound(link) {
+  return ['unsubmitted', 'rejected'].includes(link.review_status) && activeReviews.value.has(reviewKey(link))
+}
+function reviewFor(row) {
+  const pending = row.links?.filter(link => link.review_status === 'pending' && reviewByItem.value.has(reviewKey(link)))
+  return pending?.length === 1 ? reviewByItem.value.get(reviewKey(pending[0])) : null
+}
+async function submitReview(target, ids) {
+  if (saving.value || !ids.length) return
   saving.value = true
   try {
-    await submitWorkItemReview(kind, id, ids)
-    reviewPicker.value = false
+    await submitWorkItemReview(target.object_type, target.object_id, ids)
+    pickedCommitId.value = null
     ElMessage.success('已提交工作项评审')
     await loadReviewData()
-  } catch (error) { showActionError(error, '提交评审失败') }
+  } catch (error) {
+    if (error.response?.status === 409) {
+      pickedCommitId.value = null
+      await loadReviewData()
+    }
+    showActionError(error, '提交评审失败')
+  }
   finally { saving.value = false }
 }
 async function reloadDiff() {
@@ -301,8 +299,6 @@ async function reloadDiff() {
   } catch (error) { showActionError(error, '获取代码差异失败') }
   finally { saving.value = false }
 }
-const commitsById = computed(() => new Map(commits.value.map((commit) => [commit.id, commit])))
-const workItemReviews = ref([])
 const selectedCommit = ref(null)
 const saving = ref(false)
 const commitDialogVisible = ref(false)
@@ -449,8 +445,8 @@ async function openDiff(row) {
   diffDialogVisible.value = true
 }
 
-function openReviewDialog(row) {
-  selectedWorkItemReview.value = row
+function openReviewDialog(row, initialCommitId) {
+  selectedWorkItemReview.value = { ...row, initialCommitId }
   workItemReviewDialogVisible.value = true
 }
 
@@ -462,6 +458,7 @@ async function loadReviewData() {
     if (request !== reviewRequest) return
     commits.value = commitRes.data
     workItemReviews.value = reviewRes.data
+    if (!pickedCommit.value || !canSubmit(pickedCommit.value)) pickedCommitId.value = null
   } catch (error) {
     if (request === reviewRequest) showActionError(error, '加载提交记录及代码评审失败')
   }
@@ -481,6 +478,7 @@ async function loadData() {
   ])
   repoLinks.value = links.data
   canAdmin.value = capabilities.data.can_admin
+  supportsLinkOptions.value = !!capabilities.data.commit_link_options
   gitPlatforms.value = platformRes.data
   repositories.value = repoRes.data
 }
@@ -501,9 +499,7 @@ onUnmounted(() => {
 <style scoped>
 .git-workspace { min-width: 0; }
 .actions { display: flex; align-items: center; gap: 10px; }
-.review-choices { display: grid; max-height: 280px; overflow: auto; }
-.review-choices :deep(.el-checkbox__label) { white-space: normal; overflow-wrap: anywhere; }
-.review-choices :deep(.el-checkbox) { height: auto; min-height: 32px; }
+.commit-links small { margin-left: 4px; color: var(--el-text-color-secondary); }
 .devops-tab-hint { color: var(--el-text-color-secondary); font-size: 13px; }
 .commit-title,
 .commit-meta span {

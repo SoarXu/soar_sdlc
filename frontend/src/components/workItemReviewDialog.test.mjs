@@ -6,6 +6,10 @@ const apiSource = await readFile(new URL('../api/devops.js', import.meta.url), '
 
 assert.match(dialogSource, /CommitDiffViewer/)
 assert.match(dialogSource, /未找到 Git Diff 片段/)
+assert.match(dialogSource, /本轮未包含 Git 提交/)
+assert.match(dialogSource, /重新获取 Diff/)
+assert.match(dialogSource, /fetchCommitDiff/)
+assert.match(dialogSource, /selectedDiff\.short_sha/)
 assert.match(dialogSource, /fetchWorkItemReviewContext/)
 assert.match(dialogSource, /fetchWorkflowTransitions/)
 assert.match(dialogSource, /decideWorkItemReview/)

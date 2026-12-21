@@ -124,5 +124,6 @@ export function decideWorkItemReview(id, data) {
 
 export const repositoryEvents = id => http.get(`/devops/repository-links/${id}/events`)
 export const retryEvent = (id, event) => http.post(`/devops/repository-links/${id}/events/${event}/retry`)
+export const fetchCommitLinkOptions = (id, params, signal) => http.get(`/devops/commits/${id}/link-options`, { params, signal })
 export const linkCommitItem = (id, ref) => http.post(`/devops/commits/${id}/links`, ref)
 export const unlinkCommitItem = (id, ref) => http.delete(`/devops/commits/${id}/links/${ref.object_type}/${ref.object_id}`)

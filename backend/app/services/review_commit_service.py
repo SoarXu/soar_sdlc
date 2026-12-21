@@ -11,9 +11,36 @@ from app.services.jenkins_service import enqueue_automatic
 from app.models.devops import (
     DevopsCodeReviewTask,
     DevopsCommit,
+    DevopsCommitLink,
+    DevopsRepository,
     WorkItemReviewCommit,
     WorkItemReviewRound,
 )
+from app.models.devops_integration import RepositoryLink
+
+
+def project_review_commits(db: Session, project_id: int, kind: str, item_id: int, *, ids=None, linked_by=None):
+    """Return eligible Git commits without loading their diffs. Explicit selections keep their order."""
+    query = (db.query(DevopsCommit.id, DevopsCommit.repository_id)
+             .join(DevopsCommitLink, DevopsCommitLink.commit_id == DevopsCommit.id)
+             .join(RepositoryLink, RepositoryLink.repository_id == DevopsCommit.repository_id)
+             .join(DevopsRepository, DevopsRepository.id == DevopsCommit.repository_id)
+             .filter(DevopsCommitLink.object_type == kind, DevopsCommitLink.object_id == item_id,
+                     RepositoryLink.project_id == project_id, RepositoryLink.enabled.is_(True),
+                     DevopsRepository.deleted == 0, DevopsRepository.enabled == 1, DevopsCommit.deleted == 0))
+    if ids is not None:
+        found = dict(query.filter(DevopsCommit.id.in_(ids)).all())
+        return {i: found[i] for i in ids if i in found}
+    if linked_by is not None:
+        query = query.filter(DevopsCommitLink.create_time <= linked_by, RepositoryLink.create_time <= linked_by)
+    commits = query.order_by(DevopsCommit.committed_at, DevopsCommit.id).all()
+    history = reviews_for_commits(db, [row.id for row in commits])
+    result = {}
+    for row in commits:
+        previous = history.get(row.id, {}).get((kind, item_id))
+        if previous is None or previous.status == "rejected":
+            result[row.id] = row.repository_id
+    return result
 
 
 def round_commit_ids(db: Session, review: WorkItemReviewRound) -> list[int]:
@@ -30,6 +57,12 @@ def round_commit_ids(db: Session, review: WorkItemReviewRound) -> list[int]:
 
 
 def attach_commit(db: Session, review: WorkItemReviewRound, commit_id: int) -> None:
+    attach_commits(db, review, [commit_id])
+
+
+def attach_commits(db: Session, review: WorkItemReviewRound, commit_ids: list[int]) -> None:
+    if not commit_ids:
+        return
     snapshots = (
         db.query(WorkItemReviewCommit.commit_id, WorkItemReviewCommit.sort_order)
         .filter_by(review_round_id=review.id)
@@ -38,7 +71,7 @@ def attach_commit(db: Session, review: WorkItemReviewRound, commit_id: int) -> N
     known = {row.commit_id for row in snapshots}
     position = max((row.sort_order for row in snapshots), default=-1) + 1
     # Older rounds only kept the latest ID. Preserve it before advancing the pointer.
-    for candidate in (review.latest_commit_id, commit_id):
+    for candidate in (review.latest_commit_id, *commit_ids):
         if candidate is None or candidate in known:
             continue
         db.add(WorkItemReviewCommit(review_round_id=review.id, commit_id=candidate, sort_order=position))

@@ -10,7 +10,7 @@ from app.services import repository_service as service
 from app.services import pull_service, repository_event_service
 from app.views.repository_view import BranchCreate, PullCreate, PipelineSettings, HeadCheck
 from app.services.gitea_client import GiteaClient
-from app.views.repository_view import HookInstall, LinkCreate, LinkSettings, SyncCommits, WorkItemReference
+from app.views.repository_view import HookInstall, LinkCreate, LinkSettings, SyncCommits, WorkItemReference, WorkItemType
 
 
 router = APIRouter()
@@ -18,7 +18,7 @@ router = APIRouter()
 
 @router.get("/capabilities")
 def capabilities(actor=Depends(get_current_user)):
-    return {"can_admin": actor.is_system_admin, "user_id": actor.id}
+    return {"can_admin": actor.is_system_admin, "user_id": actor.id, "commit_link_options": True}
 
 
 @router.get("/git-platforms/{connection_id}/repositories")
@@ -78,6 +78,13 @@ def events(rid: int, db: Session = Depends(get_db), actor=Depends(get_current_us
 def retry_event(rid: int, event_id: int, tasks: BackgroundTasks, db: Session = Depends(get_db),
                 actor=Depends(get_current_user)):
     return repository_event_service.retry_event(db, actor, rid, event_id, tasks)
+
+
+@router.get("/commits/{commit_id}/link-options")
+def commit_link_options(commit_id: int, object_type: WorkItemType, keyword: str = Query("", max_length=255),
+                        page: int = Query(1, ge=1), page_size: int = Query(10, ge=1, le=100),
+                        db: Session = Depends(get_db), actor=Depends(get_current_user)):
+    return service.commit_link_options(db, actor, commit_id, object_type, keyword, page, page_size)
 
 
 @router.post("/commits/{commit_id}/links")

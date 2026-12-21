@@ -219,6 +219,33 @@ def test_push_without_jenkins_fetches_diff_scopes_links_and_waits_for_review(cli
     assert client.get(BASE + "/work-item-reviews", headers=reviewer).json()[0]["latest_commit_id"] == commit["id"]
 
 
+def test_branch_creation_ignores_base_and_registers_next_push(client, git_remote):
+    task = _configured_item("task")
+    rid = repo_link(client, git_remote, task)
+    branch = f"feature/TASK-{task['id']}"
+    git_remote.commits[SHA] = git_commit(SHA, "base")
+    created = {**push(SHA, "base", branch), "before": "0" * 40, "commits": []}
+    assert signed(client, rid, created).json()["accepted"] == 0
+    assert client.get(BASE + "/commits").json() == []
+    update = {**push(NEXT, "new work", branch), "before": SHA}
+    assert signed(client, rid, update, delivery="next").status_code == 200
+    row, = client.get(BASE + "/commits").json()
+    assert row["branch_name"] == branch
+    assert [link["object_id"] for link in row["links"]] == [task["id"]]
+
+
+def test_branch_sync_preserves_original_branch_and_links(client, git_remote):
+    task = _configured_item("task")
+    rid = repo_link(client, git_remote, task)
+    assert signed(client, rid, push(SHA, "base", "main")).status_code == 200
+    git_remote.commits[SHA] = git_commit(SHA, "base")
+    branch = f"feature/TASK-{task['id']}"
+    assert client.post(f"{LINKS}/{rid}/sync", json={"branch": branch}).status_code == 200
+    row, = client.get(BASE + "/commits").json()
+    assert row["branch_name"] == "main"
+    assert row["links"] == []
+
+
 def test_backfill_cannot_trigger_build_or_review_and_failed_diff_can_retry(client, git_remote):
     task = _configured_item("task")
     rid = repo_link(client, git_remote, task)
@@ -258,6 +285,64 @@ def test_failed_event_is_durable_revocable_and_replayable_by_project_manager(cli
     assert client.post(retry).status_code == 409
     assert signed(client, rid, payload).json()["duplicate"]
     assert len(client.get(BASE + "/commits").json()) == 1
+
+
+@pytest.mark.parametrize(("kind", "prefix"), [("requirement", "REQ"), ("task", "TASK"), ("bug", "BUG")])
+def test_commit_link_options_use_repository_project_and_work_item_type(client, git_remote, kind, prefix):
+    item = _configured_item(kind)
+    other = _configured_item(kind)
+    rid = repo_link(client, git_remote, item)
+    assert signed(client, rid, push(SHA, "no work item")).status_code == 200
+    commit, = client.get(BASE + "/commits").json()
+    path = f"{BASE}/commits/{commit['id']}/link-options"
+    assert client.get(BASE + "/capabilities").json().get("commit_link_options") is True
+    params = {"object_type": kind, "project_id": other["project_id"]}
+    result = client.get(path, params=params)
+    assert result.status_code == 200, result.text
+    data = result.json()
+    assert data["total"] == 1
+    option, = data["items"]
+    assert option == {"id": item["id"], "title": option["title"], "status_name": "处理中"}
+    assert option["title"].startswith("Review ")
+    for keyword in (str(item["id"]), f"#{item['id']}", f"{prefix.lower()}-{item['id']}", " Review "):
+        assert client.get(path, params={**params, "keyword": keyword}).json()["items"] == [option]
+    assert client.get(path, params={**params, "keyword": f"#{other['id']}"}).json()["items"] == []
+    assert client.get(path, params={"object_type": "bug" if kind == "task" else "task"}).json()["total"] == 0
+    assert client.get(path, params=params, headers=_headers(item["developer"])).status_code == 403
+    assert client.get(path, params=params, headers=OUTSIDE).status_code == 403
+    assert client.get(BASE + "/commits").json()[0]["links"] == []
+    assert client.post(f"{BASE}/commits/{commit['id']}/links",
+                       json={"object_type": kind, "object_id": option["id"]}).status_code == 200
+    assert client.get(BASE + "/commits").json()[0]["links"] == [
+        {"object_type": kind, "object_id": item["id"], "review_status": "unsubmitted"}]
+
+
+def test_commit_link_options_page_search_and_ignore_deleted_tasks(client, git_remote):
+    task = _configured_item("task")
+    rid = repo_link(client, git_remote, task)
+    assert signed(client, rid, push(SHA, "no work item")).status_code == 200
+    commit, = client.get(BASE + "/commits").json()
+    path = f"{BASE}/commits/{commit['id']}/link-options"
+    with SessionLocal() as db:
+        first = db.get(Task, task["id"])
+        db.add_all(Task(project_id=first.project_id, iteration_id=first.iteration_id,
+                        workflow_definition_id=first.workflow_definition_id, current_state_id=first.current_state_id,
+                        title=title, deleted=deleted)
+                   for title, deleted in [("测试通过率 100%", 0), ("测试通过率 90", 0), ("已删除", 1)])
+        db.commit()
+    params = {"object_type": "task", "page_size": 1}
+    page = client.get(path, params=params)
+    assert page.status_code == 200, page.text
+    assert page.json()["total"] == 3
+    assert page.json()["items"][0]["title"] == "测试通过率 90"
+    second = client.get(path, params={**params, "page": 2, "keyword": "通过率"}).json()
+    assert second["total"] == 2 and second["items"][0]["title"] == "测试通过率 100%"
+    assert client.get(path, params={**params, "keyword": "%"}).json()["total"] == 1
+    assert client.get(path, params={**params, "keyword": "已删除"}).json()["total"] == 0
+    for invalid in ({"object_type": "project"}, {"page": 0}, {"page_size": 101}):
+        assert client.get(path, params={**params, **invalid}).status_code == 422
+    assert client.patch(f"{LINKS}/{rid}", json={"enabled": False}).status_code == 200
+    assert client.get(path, params=params).status_code == 409
 
 
 def test_manual_link_is_scoped_audited_and_does_not_submit_review(client, git_remote):

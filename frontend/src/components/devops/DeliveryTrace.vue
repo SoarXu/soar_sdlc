@@ -23,7 +23,7 @@
           </router-link>
           <span class="muted"> · {{ reviews[item.review_status] || '未送审' }}</span>
         </div>
-        <span v-if="!row.links.length" class="muted">未关联</span>
+        <span v-if="!row.links.length" class="muted">{{ row.review_status === 'not_required' ? '合并提交 · 无需评审' : '未关联' }}</span>
       </template>
     </el-table-column>
     <el-table-column label="合并请求" min-width="110">

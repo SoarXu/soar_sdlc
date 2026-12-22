@@ -166,7 +166,7 @@ function sync() {
 function act(row, action) {
   perform(async () => {
     const sha = action === 'package' ? row.merge_sha : row.head_sha
-    const messages = { submit: '将本次合并请求的全部提交交给关联工作项的评审人。', retry: '将使用当前提交重新触发验证 Job。',
+    const messages = { submit: '将本次代码变更交给关联工作项的评审人，自动合并产生的提交无需重复评审。', retry: '将使用当前提交重新触发验证 Job。',
       package: '将使用实际合并提交重新执行打包任务。' }
     await ElMessageBox.confirm(messages[action], '#' + row.number + ' · ' + sha.slice(0, 8))
     await pullAction(row.id, action, sha)

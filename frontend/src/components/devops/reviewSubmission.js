@@ -1,8 +1,10 @@
 export const reviewKey = item => item.object_type + '-' + item.object_id
+export const isMergeOnly = commit => commit?.review_status === 'not_required'
 
 export function activeReviewKeys(commits, reviews = []) {
   const keys = new Set(reviews.map(reviewKey))
   for (const commit of commits) {
+    if (isMergeOnly(commit)) continue
     for (const link of commit.links || []) {
       if (link.review_status === 'pending' || link.active_review_id) keys.add(reviewKey(link))
     }
@@ -11,6 +13,7 @@ export function activeReviewKeys(commits, reviews = []) {
 }
 
 export function readyLinks(commit, active) {
+  if (isMergeOnly(commit)) return []
   return (commit?.links || []).filter(link =>
     ['unsubmitted', 'rejected'].includes(link.review_status) && !active.has(reviewKey(link)))
 }

@@ -170,6 +170,7 @@ def list_commits(db: Session, actor: User, object_type: str | None = None,
     ).filter(DevopsCommit.deleted == 0)
     if object_type and object_id:
         query = query.join(DevopsCommitLink, DevopsCommitLink.commit_id == DevopsCommit.id).filter(
+            DevopsCommit.is_merge_only.is_(False),
             DevopsCommitLink.object_type == object_type,
             DevopsCommitLink.object_id == object_id,
         )
@@ -182,8 +183,9 @@ def _commit_summaries(db: Session, commits: list[DevopsCommit], actor: User) -> 
     if not commits:
         return []
     ids = [commit.id for commit in commits]
+    review_ids = [commit.id for commit in commits if not commit.is_merge_only]
     links = defaultdict(dict)
-    for link in db.query(DevopsCommitLink).filter(DevopsCommitLink.commit_id.in_(ids)).order_by(DevopsCommitLink.id):
+    for link in db.query(DevopsCommitLink).filter(DevopsCommitLink.commit_id.in_(review_ids)).order_by(DevopsCommitLink.id):
         links[link.commit_id][(link.object_type, link.object_id)] = "unsubmitted"
     # A later push can be linked to an item without being part of its open round.
     targets = {key for refs in links.values() for key in refs}
@@ -193,7 +195,7 @@ def _commit_summaries(db: Session, commits: list[DevopsCommit], actor: User) -> 
         .filter(WorkItemReviewRound.status == "open",
                 tuple_(WorkItemReviewRound.object_type, WorkItemReviewRound.object_id).in_(targets))
     } if targets else {}
-    reviews = reviews_for_commits(db, ids)
+    reviews = reviews_for_commits(db, review_ids)
     builds = latest_build_statuses(db, actor, ids)
     projects = dict(db.query(RepositoryLink.repository_id, RepositoryLink.project_id)
                     .filter(RepositoryLink.repository_id.in_({c.repository_id for c in commits if c.repository_id})).all())
@@ -207,7 +209,9 @@ def _commit_summaries(db: Session, commits: list[DevopsCommit], actor: User) -> 
         rounds = reviews.get(commit.id, {})
         for key, review in rounds.items():
             linked[key] = "pending" if review.status == "open" else review.status
-        if rounds:
+        if commit.is_merge_only:
+            summary["review_status"] = "not_required"
+        elif rounds:
             # Historical rounds can predate synchronization of the commit fields.
             status_value, decision = review_result(list(rounds.values()))
             summary.update(
@@ -244,7 +248,7 @@ def get_commit_detail(db: Session, commit_id: int, actor: User) -> dict[str, Any
 
 
 def ingest_commit(db: Session, payload: DevopsCommitIngest, *, push_jobs: set[int] | None = None,
-                  binding: RepositoryLink | None = None, persist=True) -> DevopsCommit:
+                  binding: RepositoryLink | None = None, persist=True, merge_only=False) -> DevopsCommit:
     data = payload.model_dump()
     binding = binding or find_link(db, payload.repository_id)
     if binding:
@@ -278,13 +282,18 @@ def ingest_commit(db: Session, payload: DevopsCommitIngest, *, push_jobs: set[in
         db.add(commit)
         db.flush()
 
-    links = resolve_commit_references(db, f"{commit.title or ''}\n{commit.message or ''}",
-                                      project_id=binding.project_id if binding else None)
-    for link in links:
-        _ensure_commit_link(db, commit.id, link["object_type"], link["object_id"])
-    if not binding:
-        _ensure_review_task(db, commit, links)
-        trigger_linked_work_item_reviews(db, commit, links)
+    # Only verified Gitea metadata can set this flag. A later push or manual
+    # re-import cannot undo it or turn an existing review snapshot into a new one.
+    if merge_only:
+        commit.is_merge_only = True
+    if not commit.is_merge_only:
+        links = resolve_commit_references(db, f"{commit.title or ''}\n{commit.message or ''}",
+                                          project_id=binding.project_id if binding else None)
+        for link in links:
+            _ensure_commit_link(db, commit.id, link["object_type"], link["object_id"])
+        if not binding:
+            _ensure_review_task(db, commit, links)
+            trigger_linked_work_item_reviews(db, commit, links)
     if push_jobs:
         enqueue_automatic(db, commit, "push", push_jobs=push_jobs)
     if persist:
@@ -368,7 +377,7 @@ def list_review_tasks(db: Session, status_value: str | None = None, actor=None) 
     query = (
         db.query(DevopsCodeReviewTask)
         .join(DevopsCommit, DevopsCommit.id == DevopsCodeReviewTask.commit_id)
-        .filter(DevopsCommit.deleted == 0)
+        .filter(DevopsCommit.deleted == 0, DevopsCommit.is_merge_only.is_(False))
         .order_by(DevopsCodeReviewTask.id.desc())
     )
     if status_value:
@@ -397,6 +406,8 @@ def list_review_tasks(db: Session, status_value: str | None = None, actor=None) 
 
 def mark_commit_reviewed(db: Session, commit_id: int, payload: DevopsReviewRequest) -> DevopsCommit:
     commit = _get_commit(db, commit_id)
+    if commit.is_merge_only:
+        raise HTTPException(409, "合并提交无需重复评审")
     if _commit_links(db, commit.id) or reviews_for_commits(db, [commit.id]):
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="关联工作项的提交请在代码评审中处理")
     commit.review_status = "reviewed"

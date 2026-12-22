@@ -823,7 +823,9 @@ def _filter_active_scoped_items(
 
 
 def _review_tasks(db: Session) -> list[dict]:
-    tasks = db.query(DevopsCodeReviewTask).order_by(DevopsCodeReviewTask.id.desc()).limit(100).all()
+    tasks = (db.query(DevopsCodeReviewTask)
+             .filter(~DevopsCodeReviewTask.commit_id.in_(db.query(DevopsCommit.id).filter(DevopsCommit.is_merge_only.is_(True))))
+             .order_by(DevopsCodeReviewTask.id.desc()).limit(100).all())
     commit_ids = [item.commit_id for item in tasks]
     commits = {
         item.id: item

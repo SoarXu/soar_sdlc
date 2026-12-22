@@ -8,6 +8,24 @@ import sqlalchemy as sa
 from app.db.session import Base
 
 
+def test_merge_only_migration_preserves_old_reviews_until_the_remote_is_verified():
+    file = Path(__file__).parents[1] / "alembic/versions/20261222_001_merge_only_commits.py"
+    assert file.exists()
+    spec = importlib.util.spec_from_file_location("merge_only_commits", file)
+    migration = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(migration)
+    assert migration.down_revision == "20261215_001"
+    with sa.create_engine("sqlite://").begin() as db:
+        db.exec_driver_sql("CREATE TABLE devops_commits (id INTEGER PRIMARY KEY, review_status VARCHAR(32))")
+        db.exec_driver_sql("INSERT INTO devops_commits VALUES (1, 'approved')")
+        migration.op = Operations(MigrationContext.configure(db))
+        migration.upgrade()
+        migration.upgrade()
+        assert db.exec_driver_sql("SELECT review_status, is_merge_only FROM devops_commits").one() == ("approved", 0)
+        migration.downgrade()
+        assert db.exec_driver_sql("SELECT * FROM devops_commits").one() == (1, "approved")
+
+
 def test_delivery_migration_preserves_existing_tables_and_matches_models():
     file = Path(__file__).parents[1] / "alembic/versions/20261215_001_devops_delivery.py"
     assert file.exists()

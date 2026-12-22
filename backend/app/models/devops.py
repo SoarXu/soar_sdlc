@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from sqlalchemy import BigInteger, DateTime, Index, Integer, JSON, String, Text, UniqueConstraint, text
+from sqlalchemy import BigInteger, Boolean, DateTime, Index, Integer, JSON, String, Text, UniqueConstraint, text
 from sqlalchemy.dialects.mysql import MEDIUMTEXT
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -91,6 +91,7 @@ class DevopsCommit(Base):
     diff_json: Mapped[dict | list | None] = mapped_column(JSON, nullable=True)
     raw_payload: Mapped[dict | list | None] = mapped_column(JSON, nullable=True)
     review_status: Mapped[str] = mapped_column(String(32), default="pending")
+    is_merge_only: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("0"))
     reviewer_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     review_time: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     review_remark: Mapped[str | None] = mapped_column(Text, nullable=True)

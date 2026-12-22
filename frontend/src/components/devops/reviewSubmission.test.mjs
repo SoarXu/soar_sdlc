@@ -35,6 +35,15 @@ test('both entry points keep rejected commits selectable and respect the selecte
   assert.deepEqual(selectedCommitIds(result.candidates, [99, 73, 87, 999]), [73, 99])
 })
 
+test('merge-only records cannot block or enter a Git or workbench review even with historical links', async () => {
+  const source = row(1202, 'unsubmitted')
+  const merge = row(1203, 'unsubmitted', { review_status: 'not_required' })
+  const previous = row(1199, 'pending', { review_status: 'not_required' })
+  assert.deepEqual(readyLinks(merge, new Set()), [])
+  assert.deepEqual(reviewCandidates([merge, previous, source], target), [source])
+  assert.deepEqual(await scope([merge, previous, source]), { active: false, candidates: [source] })
+})
+
 test('an active round only blocks another submission of the very same work item', async () => {
   const current = row(9, 'pending')
   const next = row(10, 'unsubmitted')

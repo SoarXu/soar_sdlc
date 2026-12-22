@@ -15,6 +15,7 @@ from app.models.project import Project
 from app.models.workflow_definition import WorkflowState
 from app.services import devops_service, work_item_review_service
 from app.services.gitea_client import GiteaClient, check_branch, check_sha, repo_path, validated_root
+from app.services.gitea_merge import verified_merge_only
 from app.services.project_permission_service import can_manage_project, visible_project_ids
 from app.services.repository_access import check_project, find_link, record, remote_for, require_link
 from app.services.review_commit_service import attach_commits, project_review_commits, reviews_for_commits, round_commit_ids
@@ -146,7 +147,7 @@ def install_hook(db, rid, actor, data):
     return describe(db, link, actor)
 
 
-def save_commit(db, client, link, item, branch, *, jobs=None, extra_message=""):
+def save_commit(db, client, link, item, branch, *, jobs=None, extra_message="", pull=None):
     sha = check_sha(item.get("sha") or item.get("id"))
     info = item.get("commit") or item
     author = info.get("author") or {}
@@ -154,6 +155,7 @@ def save_commit(db, client, link, item, branch, *, jobs=None, extra_message=""):
     prior = db.query(DevopsCommit).filter_by(repository_id=link.repository_id, provider="gitea", commit_sha=sha).first()
     if prior and prior.deleted:
         return None
+    merge_only = (prior and prior.is_merge_only) or verified_merge_only(client, link, item, pull=pull)
     diff = None
     if not prior or not prior.diff_text:
         try:
@@ -167,7 +169,9 @@ def save_commit(db, client, link, item, branch, *, jobs=None, extra_message=""):
         author_name=(author.get("name") or "")[:150], author_email=(author.get("email") or "")[:255],
         committed_at=devops_service._parse_datetime(author.get("date") or item.get("timestamp")),
         diff_text=diff, web_url=client.base.removesuffix("/api/v1") + repo_path(link.full_name).removeprefix("/repos") + "/commit/" + sha,
-    ), binding=link, push_jobs=jobs, persist=False)
+    ), binding=link, push_jobs=jobs, persist=False, merge_only=merge_only)
+    if row.is_merge_only:
+        return row
     # A sync can traverse another branch's history. Only infer links on first registration.
     reference_text = extra_message if prior else branch + "\n" + extra_message
     for ref in devops_service.resolve_commit_references(db, reference_text, project_id=link.project_id):
@@ -201,10 +205,12 @@ def fetch_diff(db, actor, commit_id):
 
 def commit_link_options(db, actor, commit_id, kind, keyword, page, page_size):
     # Keep the commit's diff and the work items' descriptions out of the picker.
-    commit = db.query(DevopsCommit.repository_id).filter_by(id=commit_id, deleted=0).one_or_none()
+    commit = db.query(DevopsCommit.repository_id, DevopsCommit.is_merge_only).filter_by(id=commit_id, deleted=0).one_or_none()
     if commit is None:
         raise HTTPException(404, "Commit not found")
     link = require_link(db, commit.repository_id, actor, manage=True)
+    if commit.is_merge_only:
+        raise HTTPException(409, "合并提交通过合并请求追溯工作项，无需直接关联")
     model = work_item_review_service.MODEL_BY_TYPE[kind]
     query = db.query(model.id, model.title).filter_by(project_id=link.project_id, deleted=0)
     term = keyword.strip()
@@ -228,6 +234,8 @@ def commit_link_options(db, actor, commit_id, kind, keyword, page, page_size):
 def edit_reference(db, actor, commit_id, kind, item_id, *, remove=False):
     commit = devops_service._get_commit(db, commit_id)
     link = require_link(db, commit.repository_id, actor, manage=True, lock=True)
+    if commit.is_merge_only:
+        raise HTTPException(409, "合并提交通过合并请求追溯工作项，无需直接关联")
     if not devops_service._object_exists(db, kind, item_id, link.project_id):
         raise HTTPException(409, "工作项不存在或不属于此项目")
     ref = {"object_type": kind, "object_id": item_id}

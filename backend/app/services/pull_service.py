@@ -5,11 +5,12 @@ from fastapi import HTTPException
 from sqlalchemy import func
 
 from app.db.session import SessionLocal
-from app.models.devops import DevopsCommit, DevopsCommitLink, DevopsJenkinsBuild, DevopsJenkinsJob, DevopsRepository, WorkItemReviewRound
+from app.models.devops import DevopsCommit, DevopsJenkinsBuild, DevopsJenkinsJob, DevopsRepository, WorkItemReviewRound
 from app.models.devops_integration import ChangeRequest, RepositoryLink, RepositoryPipeline
 from app.models.jenkins import JenkinsBinding, JenkinsRun
 from app.services import devops_service, repository_service
 from app.services.gitea_client import check_branch, check_sha, repo_path
+from app.services.gitea_merge import branch_repo
 from app.services.jenkins_client import JenkinsClient, job_parameters
 from app.services.project_permission_service import visible_project_ids
 from app.services.repository_access import record, remote_for, require_link
@@ -114,13 +115,9 @@ def validate_run(db, run, job, commit):
     return pr.state == "merged" and pr.merge_sha == commit.commit_sha and pipeline.package_job_id == run.job_id
 
 
-def _branch_repo(side):
-    return (side.get("repo") or {}).get("id") or side.get("repo_id")
-
-
 def _check_source(link, data):
     head, base = data.get("head") or {}, data.get("base") or {}
-    if any(_branch_repo(side) != link.remote_id for side in (head, base)):
+    if any(branch_repo(side) != link.remote_id for side in (head, base)):
         raise HTTPException(409, "此接入只处理同仓库合并请求，跨仓库代码请在 Gitea 核对")
     return check_sha(head.get("sha")), check_branch(head.get("ref")), check_branch(base.get("ref"))
 
@@ -157,11 +154,14 @@ def _snapshot(db, link, client, data, *, trigger=False):
         commit = repository_service.save_commit(db, client, link, item, branch)
         if not commit:
             raise HTTPException(409, "合并请求包含已清理的提交，请核对仓库")
-        text += "\n" + (commit.message or "")
+        if not commit.is_merge_only:
+            text += "\n" + (commit.message or "")
         commits.append(commit)
     row.links = devops_service.resolve_commit_references(db, text, project_id=link.project_id)
     row.commit_ids = [item.id for item in commits]
     for commit in commits:
+        if commit.is_merge_only:
+            continue
         for ref in row.links:
             devops_service._ensure_commit_link(db, commit.id, ref["object_type"], ref["object_id"])
     db.add(row)
@@ -174,7 +174,7 @@ def _snapshot(db, link, client, data, *, trigger=False):
         metadata = client.call(f"{path}/git/commits/{row.merge_sha}")
         if metadata.get("sha") != row.merge_sha:
             raise HTTPException(409, "无法确认目标分支实际合并的提交")
-        landed = repository_service.save_commit(db, client, link, metadata, target, extra_message=text)
+        landed = repository_service.save_commit(db, client, link, metadata, target, extra_message=text, pull=data)
         if trigger:
             _enqueue(db, row, pipeline, landed, "package")
     return row
@@ -209,7 +209,7 @@ def sync_pulls(db, rid, actor, page):
     rows = client.call(repo_path(link.full_name) + "/pulls", params={"state": "all", "page": page, "limit": 10})
     count = 0
     for data in rows:
-        if _branch_repo(data.get("head") or {}) != link.remote_id:
+        if branch_repo(data.get("head") or {}) != link.remote_id:
             continue
         _snapshot(db, link, client, data)
         count += 1
@@ -218,14 +218,22 @@ def sync_pulls(db, rid, actor, page):
     return {"count": count}
 
 
+def _review_ids(db, pr):
+    # Keep the full ordered snapshot for checkout, CI and release tracing.
+    merged = {cid for cid, in db.query(DevopsCommit.id).filter(
+        DevopsCommit.id.in_(pr.commit_ids), DevopsCommit.is_merge_only.is_(True))}
+    return [cid for cid in pr.commit_ids if cid not in merged]
+
+
 def evaluate(db, pr):
     pipeline = pipeline_for(db, pr.repository_id)
     head_id = pr.commit_ids[-1]
-    reviews = reviews_for_commits(db, pr.commit_ids)
+    review_ids = _review_ids(db, pr)
+    reviews = reviews_for_commits(db, review_ids)
     states = []
     for ref in pr.links:
         key = (ref["object_type"], ref["object_id"])
-        for commit_id in pr.commit_ids:
+        for commit_id in review_ids:
             review = reviews.get(commit_id, {}).get(key)
             states.append(review.status if review and review.id > pr.review_floor else "unsubmitted")
     approved = bool(states) and all(status == "approved" for status in states)
@@ -284,8 +292,11 @@ def act(db, actor, pid, sha, action):
     if action == "submit":
         if not row.links:
             raise HTTPException(409, "请在 Gitea 合并请求标题中添加同项目的工作项编号后同步")
+        ids = _review_ids(db, row)
+        if not ids:
+            raise HTTPException(409, "此合并请求没有需要评审的代码提交")
         for ref in row.links:
-            repository_service.submit_commits(db, actor, ref["object_type"], ref["object_id"], row.commit_ids)
+            repository_service.submit_commits(db, actor, ref["object_type"], ref["object_id"], ids)
     else:
         pipeline = pipeline_for(db, row.repository_id)
         if not pipeline or not pipeline.enabled or not pipeline.verify_job_id or pipeline.target_branch != row.target_branch:

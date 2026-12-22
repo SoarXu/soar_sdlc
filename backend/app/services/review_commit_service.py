@@ -26,6 +26,7 @@ def project_review_commits(db: Session, project_id: int, kind: str, item_id: int
              .join(RepositoryLink, RepositoryLink.repository_id == DevopsCommit.repository_id)
              .join(DevopsRepository, DevopsRepository.id == DevopsCommit.repository_id)
              .filter(DevopsCommitLink.object_type == kind, DevopsCommitLink.object_id == item_id,
+                     DevopsCommit.is_merge_only.is_(False),
                      RepositoryLink.project_id == project_id, RepositoryLink.enabled.is_(True),
                      DevopsRepository.deleted == 0, DevopsRepository.enabled == 1, DevopsCommit.deleted == 0))
     if ids is not None:

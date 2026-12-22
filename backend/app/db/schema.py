@@ -498,6 +498,8 @@ def _ensure_status_operation_action_capacity(engine: Engine) -> None:
 
 def ensure_runtime_schema(engine: Engine) -> None:
     _validate_final_workflow_schema(engine)
+    _ensure_column(engine, "devops_commits", "is_merge_only",
+                   "ALTER TABLE devops_commits ADD COLUMN is_merge_only BOOLEAN NOT NULL DEFAULT 0")
     _ensure_status_operation_action_capacity(engine)
     _ensure_program_name_uniqueness_schema(engine)
     _ensure_ldap_user_identity_schema(engine)

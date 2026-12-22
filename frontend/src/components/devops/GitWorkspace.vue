@@ -63,7 +63,8 @@
           </el-table-column>
           <el-table-column label="关联工作项" min-width="150">
             <template #default="{ row }">
-              <div v-if="row.links?.length" class="commit-links">
+              <span v-if="isMergeOnly(row)" title="工作项可在对应的合并请求中追溯">—</span>
+              <div v-else-if="row.links?.length" class="commit-links">
                 <span v-for="link in row.links" :key="reviewKey(link)">
                   <router-link :to="workItemRoute(link)" :title="reviewStatusLabel(link.review_status)">
                     {{ typeLabel(link.object_type) }} #{{ link.object_id }}
@@ -77,7 +78,8 @@
           </el-table-column>
           <el-table-column label="评审状态" width="110">
             <template #default="{ row }">
-              <el-tag :type="reviewStatusType(row.review_status)" effect="light" :title="row.review_remark">
+              <el-tag :type="reviewStatusType(row.review_status)" effect="light"
+                      :title="isMergeOnly(row) ? '合并结果与来源变更一致，无需重复评审' : row.review_remark">
                 {{ reviewStatusLabel(row.review_status) }}
               </el-tag>
             </template>
@@ -221,7 +223,7 @@ import CommitDiffViewer from '../CommitDiffViewer.vue'
 import WorkItemReviewDialog from '../WorkItemReviewDialog.vue'
 import CommitLinkDialog from './CommitLinkDialog.vue'
 import ReviewCommitPicker from './ReviewCommitPicker.vue'
-import { activeReviewKeys, readyLinks, reviewKey } from './reviewSubmission'
+import { activeReviewKeys, isMergeOnly, readyLinks, reviewKey } from './reviewSubmission'
 import { showActionError } from '../../utils/actionFeedback'
 import { typeLabel } from '../../utils/workbenchViewModel'
 import {
@@ -252,7 +254,8 @@ const repoLinks = ref([])
 const canAdmin = ref(false)
 const supportsLinkOptions = ref(false)
 const linking = ref(null)
-const managedLink = row => repoLinks.value.find(l => l.repository_id === row.repository_id && l.enabled && l.can_manage)
+const managedLink = row => !isMergeOnly(row) &&
+  repoLinks.value.find(l => l.repository_id === row.repository_id && l.enabled && l.can_manage)
 const repoFilter = ref(Number(route.query.repositoryId) || undefined)
 const visibleCommits = computed(() => commits.value.filter(c => !repoFilter.value || c.repository_id === repoFilter.value))
 const commitsById = computed(() => new Map(commits.value.map((commit) => [commit.id, commit])))
@@ -270,6 +273,7 @@ function waitingForRound(link) {
   return ['unsubmitted', 'rejected'].includes(link.review_status) && activeReviews.value.has(reviewKey(link))
 }
 function reviewFor(row) {
+  if (isMergeOnly(row)) return null
   const pending = row.links?.filter(link => link.review_status === 'pending' && reviewByItem.value.has(reviewKey(link)))
   return pending?.length === 1 ? reviewByItem.value.get(reviewKey(pending[0])) : null
 }
@@ -326,7 +330,7 @@ function workItemRoute(item) {
 function reviewStatusLabel(value) {
   return {
     pending: '待评审', approved: '已通过', rejected: '已驳回',
-    unsubmitted: '未提审', unlinked: '未关联', reviewed: '历史已评审'
+    unsubmitted: '未提审', unlinked: '未关联', reviewed: '历史已评审', not_required: '无需评审'
   }[value] || value || '-'
 }
 function reviewStatusType(value) {

@@ -27,7 +27,7 @@ OUTSIDE = _headers("bob")
 def git_remote(monkeypatch):
     monkeypatch.setattr(settings, "git_platform_encryption_key", Fernet.generate_key().decode())
     monkeypatch.setattr(settings, "integration_encryption_key", Fernet.generate_key().decode())
-    state = SimpleNamespace(posts=[], gets=[], hooks=[], commits={}, pulls=[], branches=[], broken_diff=False,
+    state = SimpleNamespace(posts=[], gets=[], hooks=[], commits={}, trees={}, pulls=[], branches=[], broken_diff=False,
                             repo={"id": 23, "full_name": "team/orders", "default_branch": "main"},
                             token="fake-local-test-credential")
 
@@ -58,6 +58,12 @@ def git_remote(monkeypatch):
                 return self.result(state.hooks)
             if path == "/commits":
                 return self.result(list(state.commits.values()))
+            if path.startswith("/git/trees/") and path.split("/")[-1] in state.trees:
+                return self.result(state.trees[path.split("/")[-1]])
+            if path.startswith("/commits/") and path.endswith("/pull"):
+                for pull in state.pulls:
+                    if path == f"/commits/{pull.get('merge_commit_sha')}/pull":
+                        return self.result(pull)
             if path == "/pulls":
                 return self.result(state.pulls)
             if path.startswith("/pulls/"):

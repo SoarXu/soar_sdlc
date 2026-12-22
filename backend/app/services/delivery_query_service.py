@@ -1,7 +1,7 @@
 """Project-scoped delivery history. Never expose integration credentials or raw payloads."""
 from collections import defaultdict
 
-from sqlalchemy import or_
+from sqlalchemy import and_, or_, tuple_
 from sqlalchemy.orm import defer
 
 from app.models.business_component import BusinessComponent
@@ -19,11 +19,21 @@ from app.services.repository_access import check_project
 from app.services.workflow_state_query_service import is_terminal_state
 
 
-def _filter_versions(db, query, repos, releases, iteration_id, component_id, pull_number):
+def _through_pulls(pulls, items):
+    # Integration commits have no direct work-item links. Match both repository
+    # and SHA so identical commits in a different project cannot join this trace.
+    keys = {(pr.repository_id, pr.merge_sha) for pr in pulls if pr.state == "merged" and pr.merge_sha
+            and any((ref["object_type"], ref["object_id"]) in items for ref in pr.links)}
+    return and_(DevopsCommit.is_merge_only.is_(True),
+                tuple_(DevopsCommit.repository_id, DevopsCommit.commit_sha).in_(keys))
+
+
+def _filter_versions(db, query, pulls, releases, iteration_id, component_id, pull_number):
     if pull_number:
         ids = set()
-        for pr in db.query(ChangeRequest).filter(ChangeRequest.repository_id.in_(repos),
-                                                 ChangeRequest.number == pull_number):
+        for pr in pulls:
+            if pr.number != pull_number:
+                continue
             ids.update(pr.commit_ids)
             ids.update(c.id for c in db.query(DevopsCommit.id).filter_by(repository_id=pr.repository_id,
                                                                          commit_sha=pr.merge_sha))
@@ -34,34 +44,39 @@ def _filter_versions(db, query, repos, releases, iteration_id, component_id, pul
                 and (iteration_id is None or (r.iteration_id or 0) == iteration_id)]
     ids = {r.commit_id for r in selected}
     merges = {(r.repository_id, r.commit_sha) for r in selected}
-    for pr in db.query(ChangeRequest).filter(ChangeRequest.repository_id.in_(repos), ChangeRequest.state == "merged"):
-        if (pr.repository_id, pr.merge_sha) in merges:
+    for pr in pulls:
+        if pr.state == "merged" and (pr.repository_id, pr.merge_sha) in merges:
             ids.update(pr.commit_ids)
     if component_id:
         return query.filter(DevopsCommit.id.in_(ids))
+    direct = []
+    items = set()
+    for kind, model in MODEL_BY_TYPE.items():
+        condition = model.iteration_id.isnot(None) if iteration_id == 0 else model.iteration_id == iteration_id
+        linked = (db.query(DevopsCommitLink.commit_id).join(model, model.id == DevopsCommitLink.object_id)
+                  .filter(DevopsCommitLink.object_type == kind, condition, model.deleted == 0))
+        direct.append(DevopsCommit.id.in_(linked))
+        refs = {ref["object_id"] for pr in pulls for ref in pr.links if ref["object_type"] == kind}
+        if refs:
+            items.update((kind, key) for key, in db.query(model.id).filter(
+                model.id.in_(refs), condition, model.deleted == 0))
+    matches = or_(and_(DevopsCommit.is_merge_only.is_(False), or_(*direct)), _through_pulls(pulls, items))
     if iteration_id == 0:
         ids = {r.commit_id for r in releases if r.iteration_id}
-        for kind, model in MODEL_BY_TYPE.items():
-            linked = (db.query(DevopsCommitLink.commit_id).join(model, model.id == DevopsCommitLink.object_id)
-                      .filter(DevopsCommitLink.object_type == kind, model.iteration_id.isnot(None), model.deleted == 0))
-            query = query.filter(~DevopsCommit.id.in_(linked))
-        return query.filter(~DevopsCommit.id.in_(ids))
-    conditions = [DevopsCommit.id.in_(ids)]
-    for kind, model in MODEL_BY_TYPE.items():
-        linked = (db.query(DevopsCommitLink.commit_id).join(model, model.id == DevopsCommitLink.object_id)
-                  .filter(DevopsCommitLink.object_type == kind, model.iteration_id == iteration_id, model.deleted == 0))
-        conditions.append(DevopsCommit.id.in_(linked))
-    return query.filter(or_(*conditions))
+        return query.filter(~matches, ~DevopsCommit.id.in_(ids))
+    return query.filter(or_(DevopsCommit.id.in_(ids), matches))
 
 
 def _trace(db, actor, repos, releases, page, object_type, object_id, keyword, iteration_id, component_id, pull_number):
     query = (db.query(DevopsCommit).options(defer(DevopsCommit.diff_text), defer(DevopsCommit.diff_json),
                                           defer(DevopsCommit.raw_payload))
              .filter(DevopsCommit.repository_id.in_(repos), DevopsCommit.deleted == 0))
-    query = _filter_versions(db, query, repos, releases, iteration_id, component_id, pull_number)
+    pulls = db.query(ChangeRequest).filter(ChangeRequest.repository_id.in_(repos)).order_by(ChangeRequest.id.desc()).all()
+    query = _filter_versions(db, query, pulls, releases, iteration_id, component_id, pull_number)
     if object_type and object_id:
-        query = query.filter(DevopsCommit.id.in_(db.query(DevopsCommitLink.commit_id).filter_by(
-            object_type=object_type, object_id=object_id)))
+        linked = db.query(DevopsCommitLink.commit_id).filter_by(object_type=object_type, object_id=object_id)
+        query = query.filter(or_(and_(DevopsCommit.is_merge_only.is_(False), DevopsCommit.id.in_(linked)),
+                                 _through_pulls(pulls, {(object_type, object_id)})))
     if keyword:
         query = query.filter(or_(DevopsCommit.commit_sha.contains(keyword, autoescape=True),
                                  DevopsCommit.title.contains(keyword, autoescape=True),
@@ -75,7 +90,7 @@ def _trace(db, actor, repos, releases, page, object_type, object_id, keyword, it
     sha_map = {(c.repository_id, c.commit_sha): c.id for c in commits}
     related = defaultdict(list)
     landed = defaultdict(set)
-    for pr in db.query(ChangeRequest).filter(ChangeRequest.repository_id.in_(repos)).order_by(ChangeRequest.id.desc()):
+    for pr in pulls:
         source = set(pr.commit_ids) & ids
         merge = (pr.repository_id, pr.merge_sha)
         for cid in source:

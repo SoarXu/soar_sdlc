@@ -41,8 +41,10 @@
         <ChangesPanel v-if="activeTab === 'branches'" mode="branches" :links="repoLinks" :repositories="repositories" @changed="loadReviewData" />
       </el-tab-pane>
       <el-tab-pane label="提交记录" name="commits">
-        <div class="project-tab-toolbar">
-          <span class="devops-tab-hint">在提交说明中填写工作项编号，可关联需求、任务或 Bug。</span>
+        <div class="project-tab-toolbar history-toolbar">
+          <div class="history-legend">
+            <span>提交</span><span>合并</span>
+          </div>
           <div class="actions">
             <el-select v-model="repoFilter" clearable filterable placeholder="全部仓库" style="width: 206px">
               <el-option v-for="r in repositories" :key="r.id" :value="r.id" :label="r.name" />
@@ -50,19 +52,9 @@
             <el-button v-if="canAdmin" type="primary" @click="openCommitDialog">录入提交</el-button>
           </div>
         </div>
-        <el-table :data="visibleCommits" stripe empty-text="暂无提交记录" row-key="id">
-          <el-table-column label="提交说明" min-width="225">
-            <template #default="{ row }">
-              <div class="commit-title" :title="row.title || row.message">{{ row.title || row.message || '无提交说明' }}</div>
-              <div class="commit-meta">
-                <code :title="row.commit_sha">{{ row.short_sha || row.commit_sha.slice(0, 8) }}</code>
-                <span v-if="row.branch_name" :title="row.branch_name">{{ row.branch_name }}</span>
-                <span v-if="row.author_name">{{ row.author_name }}</span>
-              </div>
-            </template>
-          </el-table-column>
-          <el-table-column label="关联工作项" min-width="150">
-            <template #default="{ row }">
+        <CommitHistoryTable :commits="visibleCommits" :repositories="repositories"
+                            :can-review="!!repoLinks.length" @inspect="openDiff">
+            <template #links="{ row }">
               <span v-if="isMergeOnly(row)" title="工作项可在对应的合并请求中追溯">—</span>
               <div v-else-if="row.links?.length" class="commit-links">
                 <span v-for="link in row.links" :key="reviewKey(link)">
@@ -75,32 +67,18 @@
               <span v-else-if="!managedLink(row)">—</span>
               <el-button v-if="managedLink(row)" link type="primary" @click="linking = row">{{ row.links?.length ? '管理关联' : '关联工作项' }}</el-button>
             </template>
-          </el-table-column>
-          <el-table-column label="评审状态" width="110">
-            <template #default="{ row }">
+            <template #review="{ row }">
               <el-tag :type="reviewStatusType(row.review_status)" effect="light"
                       :title="isMergeOnly(row) ? '合并结果与来源变更一致，无需重复评审' : row.review_remark">
                 {{ reviewStatusLabel(row.review_status) }}
               </el-tag>
             </template>
-          </el-table-column>
-          <el-table-column label="最近构建" width="102">
-            <template #default="{ row }">
-              <router-link v-if="row.build_status" title="查看该提交的构建记录"
-                           :to="{ name: 'devops', query: { module: 'jenkins', tab: 'builds', commitId: row.id } }">
-                {{ buildStatusLabel(row.build_status) }}
-              </router-link>
-              <span v-else>—</span>
-            </template>
-          </el-table-column>
-          <el-table-column label="操作" :width="repoLinks.length ? 164 : 94" fixed="right">
-            <template #default="{ row }">
+            <template #actions="{ row }">
               <el-button link type="primary" @click="openDiff(row)">查看 Diff</el-button>
               <el-button v-if="canSubmit(row)" link type="primary" @click="pickedCommitId = row.id">提交评审</el-button>
               <el-button v-else-if="reviewFor(row)" link type="primary" @click="openReviewDialog(reviewFor(row), row.id)">进入评审</el-button>
             </template>
-          </el-table-column>
-        </el-table>
+        </CommitHistoryTable>
       </el-tab-pane>
 
       <el-tab-pane label="合并请求" name="pulls">
@@ -171,10 +149,29 @@
                         :initial-commit-id="pickedCommit.id" :saving="saving"
                         @close="pickedCommitId = null" @submit="submitReview" />
     <el-dialog v-model="diffDialogVisible" title="代码差异" width="min(920px, 94vw)" class="diff-dialog">
-      <div v-if="selectedCommit" class="commit-summary">
-        <strong>{{ selectedCommit.short_sha || selectedCommit.commit_sha }}</strong>
-        <span>{{ selectedCommit.title || selectedCommit.message }}</span>
-      </div>
+      <template v-if="selectedCommit">
+        <div class="commit-summary">
+          <strong :title="selectedCommit.commit_sha">{{ selectedCommit.short_sha || selectedCommit.commit_sha }}</strong>
+          <span>{{ selectedCommit.merge_info?.title || selectedCommit.title || selectedCommit.message }}</span>
+        </div>
+        <div class="diff-history">
+          <span v-if="selectedCommit.merge_info?.merged_by">合并人 {{ selectedCommit.merge_info.merged_by }}</span>
+          <span>提交人 {{ selectedCommit.committer_name || selectedCommit.author_name || '—' }}</span>
+          <span v-if="selectedCommit.committer_name && selectedCommit.author_name && selectedCommit.author_name !== selectedCommit.committer_name">
+            作者 {{ selectedCommit.author_name }}
+          </span>
+          <span v-if="selectedCommit.merge_info">
+            合并 #{{ selectedCommit.merge_info.number }} · {{ selectedCommit.merge_info.head_branch }} → {{ selectedCommit.merge_info.target_branch }}
+          </span>
+          <span v-else-if="selectedCommit.branch_name">分支 {{ selectedCommit.branch_name }}</span>
+          <router-link :to="{ name: 'devops', query: { module: 'jenkins', tab: 'builds', commitId: selectedCommit.id } }">
+            关联构建
+          </router-link>
+          <span v-if="selectedCommit.parent_shas?.length">父提交
+            <code v-for="sha in selectedCommit.parent_shas" :key="sha" :title="sha">{{ sha.slice(0, 8) }}</code>
+          </span>
+        </div>
+      </template>
       <CommitDiffViewer :diff-text="selectedCommit?.diff_text" :diff-json="selectedCommit?.diff_json" />
       <template #footer>
         <el-button v-if="selectedCommit?.project_id" :loading="saving" @click="reloadDiff">重新获取 Diff</el-button>
@@ -219,6 +216,7 @@ import { Connection, Delete, Edit } from '@element-plus/icons-vue'
 
 import RepositoryAccess from './RepositoryAccess.vue'
 import ChangesPanel from './ChangesPanel.vue'
+import CommitHistoryTable from './CommitHistoryTable.vue'
 import CommitDiffViewer from '../CommitDiffViewer.vue'
 import WorkItemReviewDialog from '../WorkItemReviewDialog.vue'
 import CommitLinkDialog from './CommitLinkDialog.vue'
@@ -335,9 +333,6 @@ function reviewStatusLabel(value) {
 }
 function reviewStatusType(value) {
   return { pending: 'warning', approved: 'success', rejected: 'danger' }[value] || 'info'
-}
-function buildStatusLabel(value) {
-  return { running: '运行中', success: '成功', failed: '失败', failure: '失败', aborted: '中止', unstable: '不稳定' }[value?.toLowerCase()] || value || '-'
 }
 function gitPlatformLabel(value) { return gitPlatformOptions.find((item) => item.value === value)?.label || value || '-' }
 function gitPlatformStatusLabel(value) { return { pending: '待验证', connected: '已连接', failed: '连接失败' }[value] || '-' }
@@ -502,28 +497,23 @@ onUnmounted(() => {
 
 <style scoped>
 .git-workspace { min-width: 0; }
+.commit-summary { overflow-wrap: anywhere; }
+.diff-history { display: flex; flex-wrap: wrap; gap: 4px 20px; margin-bottom: 14px; color: #526781; font-size: 13px; overflow-wrap: anywhere; }
+.diff-history code { margin-left: 6px; }
 .actions { display: flex; align-items: center; gap: 10px; }
 .commit-links small { margin-left: 4px; color: var(--el-text-color-secondary); }
 .devops-tab-hint { color: var(--el-text-color-secondary); font-size: 13px; }
-.commit-title,
-.commit-meta span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.commit-meta,
-.commit-links {
+.history-toolbar, .history-legend, .history-legend span {
   display: flex;
   align-items: center;
-  gap: 4px 12px;
 }
-.commit-meta {
-  color: var(--el-text-color-secondary);
-  font-size: 12px;
-}
-.commit-links {
-  flex-wrap: wrap;
-}
+.history-legend { color: var(--el-text-color-secondary); font-size: 12px; gap: 15px; }
+.history-legend span { gap: 6px; }
+.history-legend span::before { content: ''; width: 8px; height: 8px; border-radius: 50%; background: #1769d2; }
+.history-legend span + span::before { background: white; border: 2px solid #1769d2; }
+.commit-links { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 10px; }
+@media (max-width: 1080px) { .history-selector .devops-tab-hint { display: none; } }
+@media (max-width: 800px) { .history-legend { display: none; } }
 .devops-tabs a {
   color: var(--el-color-primary);
   text-decoration: none;

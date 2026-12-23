@@ -500,6 +500,8 @@ def ensure_runtime_schema(engine: Engine) -> None:
     _validate_final_workflow_schema(engine)
     _ensure_column(engine, "devops_commits", "is_merge_only",
                    "ALTER TABLE devops_commits ADD COLUMN is_merge_only BOOLEAN NOT NULL DEFAULT 0")
+    for name, kind in (("committer_name", "VARCHAR(150)"), ("parent_shas", "JSON"), ("merge_info", "JSON")):
+        _ensure_column(engine, "devops_commits", name, f"ALTER TABLE devops_commits ADD COLUMN {name} {kind} NULL")
     _ensure_status_operation_action_capacity(engine)
     _ensure_program_name_uniqueness_schema(engine)
     _ensure_ldap_user_identity_schema(engine)

@@ -6,6 +6,15 @@ const dashboardSource = await readFile(new URL('./DashboardView.vue', import.met
 const devopsSource = await readFile(new URL('../components/devops/GitWorkspace.vue', import.meta.url), 'utf8')
 const apiSource = await readFile(new URL('../api/devops.js', import.meta.url), 'utf8')
 
+test('commit history keeps only the graph and omits builds', async () => {
+  const table = await readFile(new URL('../components/devops/CommitHistoryTable.vue', import.meta.url), 'utf8')
+  assert.doesNotMatch(table, /最近构建|build-col|slot name="build"/)
+  assert.match(table, /const columns = 6/)
+  assert.match(table, /<CommitGraphCell/)
+  assert.doesNotMatch(devopsSource, /treeView|history-switch/)
+  assert.match(devopsSource, /history-legend/)
+})
+
 test('workbench keeps pending reviews in the unified active-iteration list', () => {
   assert.doesNotMatch(dashboardSource, /待我评审/)
   assert.doesNotMatch(dashboardSource, /workItemReviews/)
@@ -19,7 +28,8 @@ test('DevOps has one review queue and keeps commit history read only', () => {
   assert.doesNotMatch(apiSource, /\/reviewed|\/review-tasks/)
   assert.match(devopsSource, /关联工作项/)
   assert.match(devopsSource, /row\.links/)
-  assert.match(devopsSource, /row\.build_status/)
+  assert.doesNotMatch(devopsSource, /#build|row\.build_status/)
+  assert.match(devopsSource, /关联构建/)
   assert.match(devopsSource, /row\.review_status/)
   assert.match(devopsSource, /查看 Diff/)
 })

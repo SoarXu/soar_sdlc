@@ -21,6 +21,7 @@ from app.models.jenkins import JenkinsBinding
 from app.models.requirement import Requirement
 from app.models.task import Task
 from app.models.user import User
+from app.services.commit_history_service import apply_git_metadata
 from app.services.jenkins_service import enqueue_automatic, latest_build_statuses, verified_push_jobs
 from app.services.project_team_service import default_tech_lead_id
 from app.services.repository_access import check_project, find_link, scope_repositories
@@ -205,6 +206,7 @@ def _commit_summaries(db: Session, commits: list[DevopsCommit], actor: User) -> 
     summaries = []
     for commit in commits:
         summary = _commit_to_dict(commit)
+        summary.update(committer_name=commit.committer_name, parent_shas=commit.parent_shas, merge_info=commit.merge_info)
         linked = links[commit.id]
         rounds = reviews.get(commit.id, {})
         for key, review in rounds.items():
@@ -248,7 +250,7 @@ def get_commit_detail(db: Session, commit_id: int, actor: User) -> dict[str, Any
 
 
 def ingest_commit(db: Session, payload: DevopsCommitIngest, *, push_jobs: set[int] | None = None,
-                  binding: RepositoryLink | None = None, persist=True, merge_only=False) -> DevopsCommit:
+                  binding: RepositoryLink | None = None, persist=True, merge_only=False, push_metadata=None) -> DevopsCommit:
     data = payload.model_dump()
     binding = binding or find_link(db, payload.repository_id)
     if binding:
@@ -286,6 +288,8 @@ def ingest_commit(db: Session, payload: DevopsCommitIngest, *, push_jobs: set[in
     # re-import cannot undo it or turn an existing review snapshot into a new one.
     if merge_only:
         commit.is_merge_only = True
+    if push_metadata is not None and not binding:
+        apply_git_metadata(commit, push_metadata)
     if not commit.is_merge_only:
         links = resolve_commit_references(db, f"{commit.title or ''}\n{commit.message or ''}",
                                           project_id=binding.project_id if binding else None)
@@ -354,6 +358,7 @@ def _ingest_push(db, payload, repo, jobs):
                     raw_payload=item,
                 ),
                 push_jobs=jobs if (payload.get("ref") or "").startswith("refs/heads/") else None,
+                push_metadata=item,
             )
         )
     return [commit for commit in result if not commit.deleted]

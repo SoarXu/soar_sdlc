@@ -144,7 +144,18 @@ class DevopsCommitRead(BaseModel):
     create_time: datetime | None = None
 
 
+class CommitMergeInfo(BaseModel):
+    number: int
+    title: str
+    head_branch: str
+    target_branch: str
+    merged_by: str | None = None
+
+
 class DevopsCommitSummary(DevopsCommitRead):
+    committer_name: str | None = None
+    parent_shas: list[str] | None = None
+    merge_info: CommitMergeInfo | None = None
     project_id: int | None = None
     has_diff: bool = False
     links: list[dict[str, Any]] = Field(default_factory=list)

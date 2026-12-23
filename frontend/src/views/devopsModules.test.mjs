@@ -28,7 +28,7 @@ test('DevOps navigation handles existing deep links, invalid tabs and module iso
 test('Git and Jenkins link to each other using the stored commit identity', async () => {
   const git = await read('../components/devops/GitWorkspace.vue')
   const jenkins = await read('../components/devops/JenkinsWorkspace.vue')
-  assert.match(git, /module: 'jenkins', tab: 'builds', commitId: row.id/)
+  assert.match(git, /module: 'jenkins', tab: 'builds', commitId: selectedCommit\.id/)
   assert.match(jenkins, /module: 'git', tab: 'commits', commitId: row.commit_id/)
   assert.match(jenkins, /commit_id: commitFilter.value/)
 })

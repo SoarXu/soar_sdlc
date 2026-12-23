@@ -15,7 +15,7 @@ from app.models.project import Project
 from app.models.workflow_definition import WorkflowState
 from app.services import devops_service, work_item_review_service
 from app.services.gitea_client import GiteaClient, check_branch, check_sha, repo_path, validated_root
-from app.services.gitea_merge import verified_merge_only
+from app.services.gitea_merge import apply_history, history_records, verified_merge_only
 from app.services.project_permission_service import can_manage_project, visible_project_ids
 from app.services.repository_access import check_project, find_link, record, remote_for, require_link
 from app.services.review_commit_service import attach_commits, project_review_commits, reviews_for_commits, round_commit_ids
@@ -155,7 +155,8 @@ def save_commit(db, client, link, item, branch, *, jobs=None, extra_message="", 
     prior = db.query(DevopsCommit).filter_by(repository_id=link.repository_id, provider="gitea", commit_sha=sha).first()
     if prior and prior.deleted:
         return None
-    merge_only = (prior and prior.is_merge_only) or verified_merge_only(client, link, item, pull=pull)
+    metadata, pull = history_records(client, link, item, pull=pull, prior=prior)
+    merge_only = (prior and prior.is_merge_only) or verified_merge_only(client, link, metadata, pull=pull)
     diff = None
     if not prior or not prior.diff_text:
         try:
@@ -170,7 +171,9 @@ def save_commit(db, client, link, item, branch, *, jobs=None, extra_message="", 
         committed_at=devops_service._parse_datetime(author.get("date") or item.get("timestamp")),
         diff_text=diff, web_url=client.base.removesuffix("/api/v1") + repo_path(link.full_name).removeprefix("/repos") + "/commit/" + sha,
     ), binding=link, push_jobs=jobs, persist=False, merge_only=merge_only)
+    apply_history(row, link, metadata, pull)
     if row.is_merge_only:
+        db.flush()
         return row
     # A sync can traverse another branch's history. Only infer links on first registration.
     reference_text = extra_message if prior else branch + "\n" + extra_message

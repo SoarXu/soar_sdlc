@@ -79,7 +79,7 @@
         </el-table>
       </template>
       <template v-else-if="tab === 'releases'">
-        <p class="note">选择成功构建的制品创建版本，部署至测试环境并关联测试单，通过独立审批后可部署至生产环境。</p>
+        <p class="note">部署到测试环境后，关联已完成且全部用例通过的测试单，即可完成测试交付。</p>
         <ReleaseTable :data="data" :release-id="releaseId" @open="open" @deployments="deployments" />
       </template>
       <DeliveryHistory v-else :data="data" :release-id="releaseId" @open="open" @version="version" />

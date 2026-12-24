@@ -55,7 +55,7 @@
             <el-option v-for="run in tests" :key="run.id" :value="run.id" :label="'#' + run.id + ' ' + run.name" />
           </el-select>
         </el-form-item>
-        <p>请确认测试的是当前制品。全部用例需在最近一次成功的测试部署后执行并通过。重新关联会清除当前审批结果。</p>
+        <p>全部用例需在最近一次成功的测试部署后执行并通过。{{ hasProduction(data, row) ? '重新关联会清除当前审批结果。' : '关联成功后，本次测试交付完成。' }}</p>
         <router-link :to="{ name: 'tests', query: { tab: 'runs' } }">查看测试单</router-link>
       </template>
       <template v-else-if="action === 'submit'">
@@ -79,8 +79,8 @@
         </el-form-item>
         <el-alert v-if="target" :title="'将通过 Jenkins 部署到' + kinds[target.kind] + '环境 ' + target.name"
                   :type="target.kind === 'production' ? 'warning' : 'info'" show-icon :closable="false" />
-        <p v-if="target?.kind === 'test' && row.evidence">测试部署成功后需重新关联测试单并申请审批。</p>
-        <p v-if="!targets.some(e => e.kind === 'production')">生产部署需先通过测试验证和发布审批，并配置可用的生产环境。</p>
+        <p v-if="target?.kind === 'test' && row.evidence">重新部署成功后需重新执行测试并关联测试单。</p>
+        <p v-if="hasProduction(data, row) && !targets.some(e => e.kind === 'production')">生产部署需先通过测试验证和发布审批，并配置可用的生产环境。</p>
       </template>
       <template v-else>
         <el-alert v-if="action === 'rollback'" type="warning" show-icon :closable="false"
@@ -110,7 +110,7 @@
 import { computed, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { createEnvironment, createRelease, reconcileDeployment, releaseAction, rollbackDeployment } from '../../api/delivery'
-import { actionNames, kinds, targetEnvironments } from '../../utils/delivery'
+import { actionNames, hasProduction, kinds, targetEnvironments } from '../../utils/delivery'
 import { showActionError } from '../../utils/actionFeedback'
 
 const props = defineProps({ action: String, row: Object, data: Object })

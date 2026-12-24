@@ -34,7 +34,7 @@
     <el-table-column label="测试单 / 迭代" min-width="115">
       <template #default="{row}">
         <router-link v-if="row.evidence" :to="{name:'test-run-detail',params:{id:row.evidence.test_run_id}}">
-          测试单 #{{ row.evidence.test_run_id }}
+          {{ testNames.get(row.evidence.test_run_id) || '测试单 #' + row.evidence.test_run_id }}
         </router-link>
         <span v-else class="muted">待关联</span>
         <div v-if="row.iteration_id"><router-link :to="{name:'iteration-detail',params:{id:row.iteration_id}}">
@@ -70,6 +70,7 @@ const props = defineProps({ data: Object, releaseId: Number })
 const emit = defineEmits(['open', 'deployments'])
 const rows = computed(() => props.data.releases.filter(r => !props.releaseId || r.id === props.releaseId))
 const user = id => props.data.users[id] || '#' + id
+const testNames = computed(() => new Map(props.data.test_runs.map(run => [run.id, run.name])))
 </script>
 
 <style scoped>

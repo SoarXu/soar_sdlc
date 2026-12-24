@@ -274,6 +274,9 @@ def _preflight(db, env, release, rollback):
 
 def enqueue(db, actor, release_id, env_id, *, origin=None, reason=""):
     release = _get(db, DeliveryRelease, release_id)
+    _require(db.query(DeliveryEnvironment.id).filter_by(
+        project_id=row.project_id, repository_id=row.repository_id, kind="production", enabled=True
+    ).first(), "此仓库未启用生产环境，测试通过后即可完成交付，无需审批")
     _manage(db, release.project_id, actor)
     _ensure_idle(db, release_id)
     env = _get(db, DeliveryEnvironment, env_id)

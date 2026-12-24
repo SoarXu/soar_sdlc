@@ -76,6 +76,9 @@ test('release controls respect approval identity, repository boundaries and envi
 
 test('onboarding omits blank secrets and makes remote installation explicit', async () => {
   const { linkPayload, generateWebhookSecret } = await import('../utils/repositoryWebhook.js')
+  const qa = { ...data, user_id: 5, environments: [test, { ...env, repository_id: 2 }, { ...env, enabled: false }] }
+  assert.deepEqual(releaseActions(qa, { ...release, status: 'verified' }), ['evidence', 'deploy'])
+  assert.equal(releaseActions(qa, release).includes('decision'), false)
   const form = { project_id: 12, connection_id: 2, remote_id: 9, repository_id: 7 }
   assert.deepEqual(linkPayload(form, '', true, 'https://sdlc.example/'), {
     ...form, install_hook: { base_url: 'https://sdlc.example/' }

@@ -207,7 +207,9 @@ def test_approval_rejects_failed_or_unrelated_tests_and_requires_rejection_reaso
         db.commit()
     assert client.post(path + "/evidence", json={"test_run_id": failed}).status_code == 409
     proof = {"test_run_id": passed_run(c.project_id)}
-    assert client.post(path + "/evidence", json=proof).status_code == 200
+    assert client.post(path + "/evidence", json=proof).json()["status"] == "verified"
+    assert client.post(path + "/submit").status_code == 409
+    environment(client, c, "production", "production")
     assert client.post(path + "/submit").status_code == 200
     assert client.post(path + "/decision", json={"decision": "reject"}, headers=c.approver).status_code == 409
     response = client.post(path + "/decision", json={"decision": "reject", "remark": "extra QA"}, headers=c.approver)

@@ -28,9 +28,15 @@ export function releaseActions(data, release) {
   if (data.read_only || data.deployments.some(d => d.release_id === release.id && pending(d.status))) return []
   const actions = []
   if (data.can_test && !['released', 'draft'].includes(release.status)) actions.push('evidence')
+export function hasProduction(data, release) {
+  return data.environments.some(e => e.enabled && e.kind === 'production' && e.repository_id === release.repository_id)
+}
+
   if (data.can_manage) {
-    if (['verified', 'rejected'].includes(release.status)) actions.push('submit')
-    if (release.status === 'pending' && data.user_id !== release.submitted_by) actions.push('decision')
+    if (hasProduction(data, release)) {
+      if (['verified', 'rejected'].includes(release.status)) actions.push('submit')
+      if (release.status === 'pending' && data.user_id !== release.submitted_by) actions.push('decision')
+    }
     if (targetEnvironments(data, release).length) actions.push('deploy')
   }
   return actions

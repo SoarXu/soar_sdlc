@@ -1,16 +1,17 @@
 from typing import Any
 
-from fastapi import APIRouter, BackgroundTasks, Depends, Header, Query, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Query, Request
 from sqlalchemy.orm import Session
 
 from app.core.auth_dependencies import get_current_user, require_system_admin
 from app.db.session import get_db
-from app.models.devops import DevopsGitPlatformConnection
+from app.services import git_account_service as accounts
 from app.services import repository_service as service
 from app.services import pull_service, repository_event_service
-from app.views.repository_view import BranchCreate, PullCreate, PipelineSettings, HeadCheck
-from app.services.gitea_client import GiteaClient
-from app.views.repository_view import HookInstall, LinkCreate, LinkSettings, SyncCommits, WorkItemReference, WorkItemType
+from app.views.repository_view import BranchCreate, PullCreate, MergePolicy, PipelineSettings, HeadCheck
+from app.services import git_oauth
+from app.views.repository_view import OAuthSettings, OAuthCallback
+from app.views.repository_view import HookInstall, RemoteRepositoryCreate, LinkCreate, LinkSettings, SyncCommits, WorkItemReference, WorkItemType
 
 
 router = APIRouter()
@@ -21,10 +22,52 @@ def capabilities(actor=Depends(get_current_user)):
     return {"can_admin": actor.is_system_admin, "user_id": actor.id, "commit_link_options": True}
 
 
+@router.get("/git-platforms/{cid}/oauth")
+def oauth_settings(cid: int, db: Session = Depends(get_db), admin=Depends(require_system_admin)):
+    return git_oauth.settings(db, cid)
+
+
+@router.put("/git-platforms/{cid}/oauth", status_code=204)
+def configure_oauth(cid: int, data: OAuthSettings, db: Session = Depends(get_db), admin=Depends(require_system_admin)):
+    git_oauth.configure(db, cid, data)
+
+
+@router.delete("/git-platforms/{cid}/oauth", status_code=204)
+def disable_oauth(cid: int, db: Session = Depends(get_db), admin=Depends(require_system_admin)):
+    git_oauth.configure(db, cid, None)
+
+
+@router.post("/git-accounts/{cid}/oauth/start")
+def start_oauth(cid: int, db: Session = Depends(get_db), actor=Depends(get_current_user)):
+    return git_oauth.begin(db, actor, cid)
+
+
+@router.post("/git-accounts/{cid}/oauth/callback")
+def finish_oauth(cid: int, data: OAuthCallback, db: Session = Depends(get_db), actor=Depends(get_current_user)):
+    return git_oauth.finish(db, actor, cid, data)
+
+
+@router.get("/git-accounts")
+def my_accounts(db: Session = Depends(get_db), actor=Depends(get_current_user)):
+    return accounts.list_accounts(db, actor)
+
+
+@router.post("/git-accounts/{cid}/verify")
+def verify_account(cid: int, request: Request, db: Session = Depends(get_db), actor=Depends(get_current_user)):
+    if request.headers.get("content-length", "0") != "0" or request.headers.get("transfer-encoding"):
+        raise HTTPException(422, "验证仅支持已绑定的 OAuth 账号")
+    return accounts.verify(db, actor, cid)
+
+
+@router.delete("/git-accounts/{cid}", status_code=204)
+def unbind_account(cid: int, db: Session = Depends(get_db), actor=Depends(get_current_user)):
+    accounts.unbind(db, actor, cid)
+
+
 @router.get("/git-platforms/{connection_id}/repositories")
 def discover(connection_id: int, page: int = Query(1, ge=1, le=10000),
-             db: Session = Depends(get_db), _admin=Depends(require_system_admin)):
-    return GiteaClient(db.get(DevopsGitPlatformConnection, connection_id)).repositories(page)
+             db: Session = Depends(get_db), actor=Depends(get_current_user)):
+    return accounts.personal_client(db, actor, connection_id).repositories(page)
 
 
 @router.get("/repository-links")
@@ -32,8 +75,13 @@ def links(project_id: int | None = None, db: Session = Depends(get_db), actor=De
     return service.list_links(db, actor, project_id)
 
 
+@router.post("/repository-links/create", status_code=201)
+def create_remote(data: RemoteRepositoryCreate, db: Session = Depends(get_db), actor=Depends(get_current_user)):
+    return service.create_link(db, actor, data)
+
+
 @router.post("/repository-links", status_code=201)
-def bind(data: LinkCreate, db: Session = Depends(get_db), actor=Depends(require_system_admin)):
+def bind(data: LinkCreate, db: Session = Depends(get_db), actor=Depends(get_current_user)):
     return service.create_link(db, actor, data)
 
 
@@ -110,6 +158,11 @@ def create_branch(rid: int, data: BranchCreate, db: Session = Depends(get_db), a
     return pull_service.create_branch(db, rid, actor, data)
 
 
+@router.put("/repository-links/{rid}/merge-policy")
+def set_merge_policy(rid: int, data: MergePolicy, db: Session = Depends(get_db), actor=Depends(get_current_user)):
+    return service.set_merge_policy(db, rid, actor, data)
+
+
 @router.get("/pipelines")
 def pipelines(db: Session = Depends(get_db), actor=Depends(get_current_user)):
     return pull_service.pipelines(db, actor)
@@ -135,6 +188,11 @@ def pulls(repository_id: int | None = None, db: Session = Depends(get_db), actor
     return pull_service.list_pulls(db, actor, repository_id)
 
 
+@router.get("/pulls/{pid}/diff")
+def pull_diff(pid: int, db: Session = Depends(get_db), actor=Depends(get_current_user)):
+    return pull_service.pull_diff(db, actor, pid)
+
+
 @router.post("/pulls/{pid}/submit")
 def submit(pid: int, data: HeadCheck, db: Session = Depends(get_db), actor=Depends(get_current_user)):
     return pull_service.act(db, actor, pid, data.head_sha, "submit")
@@ -148,3 +206,8 @@ def retry(pid: int, data: HeadCheck, db: Session = Depends(get_db), actor=Depend
 @router.post("/pulls/{pid}/package")
 def retry_package(pid: int, data: HeadCheck, db: Session = Depends(get_db), actor=Depends(get_current_user)):
     return pull_service.act(db, actor, pid, data.head_sha, "package")
+
+
+@router.post("/pulls/{pid}/merge")
+def merge(pid: int, data: HeadCheck, db: Session = Depends(get_db), actor=Depends(get_current_user)):
+    return pull_service.act(db, actor, pid, data.head_sha, "merge")

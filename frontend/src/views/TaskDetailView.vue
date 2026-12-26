@@ -65,7 +65,7 @@
         </el-descriptions-item>
         <el-descriptions-item label="负责人">{{ userLabel(users, task.owner_id) }}</el-descriptions-item>
         <el-descriptions-item label="任务分支">{{ taskBranchLabel(task.task_type) }}</el-descriptions-item>
-        <el-descriptions-item label="优先级">{{ task.priority || '-' }}</el-descriptions-item>
+        <el-descriptions-item label="优先级">{{ priorityLabel(task.priority) }}</el-descriptions-item>
         <el-descriptions-item label="状态">{{ task.status_name || '-' }}</el-descriptions-item>
         <el-descriptions-item label="截止日期">{{ task.due_date || '-' }}</el-descriptions-item>
       </el-descriptions>
@@ -182,7 +182,7 @@ import WatchToggleButton from '../components/WatchToggleButton.vue'
 import WorkItemCommentPanel from '../components/WorkItemCommentPanel.vue'
 import WorkflowActionButtons from '../components/WorkflowActionButtons.vue'
 import { useHistoryAnchor } from '../utils/useHistoryAnchor'
-import { labelById, userLabel } from '../utils/referenceLabels'
+import { labelById, priorityLabel, userLabel } from '../utils/referenceLabels'
 import { formatAuditValue } from '../utils/auditHistoryLabels'
 import { deriveTaskBranch, TASK_BRANCH_OPTIONS, taskBranchLabel } from '../utils/taskBranchRules'
 import { canCreateWorkItem, canDeleteWorkItem, currentUserFromStorage } from '../utils/permissions'

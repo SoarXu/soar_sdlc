@@ -50,7 +50,7 @@
             <el-option v-for="option in filterOptions.statuses" :key="option.value" :label="option.label" :value="option.value" />
           </el-select>
           <el-select v-model="priorityFilter" multiple collapse-tags collapse-tags-tooltip clearable placeholder="优先级" class="workbench-filter">
-            <el-option v-for="option in filterOptions.priorities" :key="option.value" :label="option.label" :value="option.value" />
+            <el-option v-for="option in filterOptions.priorities" :key="option.value" :label="priorityLabel(option.label)" :value="option.value" />
           </el-select>
           <el-select v-model="handlerFilter" multiple collapse-tags collapse-tags-tooltip clearable placeholder="当前处理人" class="workbench-filter">
             <el-option v-for="option in filterOptions.handlers" :key="option.value" :label="option.label" :value="option.value" />
@@ -80,7 +80,7 @@
             <el-table-column prop="id" label="ID" width="90" />
             <el-table-column label="类型" width="100">
               <template #default="{ row }">
-                <el-tag size="small" :type="typeTag(row.object_type)">{{ typeLabel(row.object_type) }}</el-tag>
+                <el-tag size="small" class="workbench-type-tag" :type="typeTag(row.object_type)">{{ typeLabel(row.object_type) }}</el-tag>
               </template>
             </el-table-column>
             <el-table-column label="标题" min-width="240" show-overflow-tooltip>
@@ -112,7 +112,7 @@
             </el-table-column>
             <el-table-column label="优先级" width="110">
               <template #default="{ row }">
-                <RequirementPriorityBadge v-if="row.priority || row.severity" :value="row.severity || row.priority" />
+                <RequirementPriorityBadge v-if="row.priority" :value="row.priority" />
                 <span v-else>-</span>
               </template>
             </el-table-column>
@@ -255,6 +255,7 @@ import { ElMessage } from 'element-plus'
 import { fetchWorkbenchItems } from '../api/dashboard'
 import { createBugFromTestCase, executeTestCase, fetchTestCaseExecutions } from '../api/testCases'
 import { fetchUsers } from '../api/users'
+import { priorityLabel } from '../utils/referenceLabels'
 import { fetchWorkflowTransitionsBatch } from '../api/workflowRuntime'
 import { workflowActionColumnWidth } from '../utils/workflowActionColumn'
 import { resolveWorkbenchWorkflowCommand } from '../utils/workbenchWorkflowCommands'

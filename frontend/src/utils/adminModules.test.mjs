@@ -6,7 +6,7 @@ import { activeAdminMenuIndex, adminModules, isAdminPath } from './adminModules.
 test('admin modules keep the expected backend order', () => {
   assert.deepEqual(
     adminModules.map((item) => item.path),
-    ['/roles', '/workflow', '/exception-rules', '/admin/ldap']
+    ['/roles', '/workflow', '/exception-rules', '/admin/git-platforms', '/admin/ldap']
   )
 })
 

@@ -29,6 +29,16 @@
         <span v-else>{{ row.job_name }} {{ row.queue_id ? '· 队列 #' + row.queue_id : '' }}</span>
       </template>
     </el-table-column>
+    <el-table-column v-if="records.some(r => r.snapshot.services?.length)" label="服务地址" min-width="210">
+      <template #default="{row}">
+        <div v-for="service in row.snapshot.services" :key="service.name">
+          <a :href="service.url" target="_blank" rel="noopener noreferrer" :title="service.url">
+            {{ service.name }} · {{ service.url.split(':').pop().replace('/', '') }}
+          </a>
+        </div>
+        <span v-if="!row.snapshot.services?.length" class="muted">—</span>
+      </template>
+    </el-table-column>
     <el-table-column label="结果" min-width="138">
       <template #default="{row}">
         <el-tag :type="tagType(row.status)">{{ runStates[row.status] || row.status }}</el-tag>

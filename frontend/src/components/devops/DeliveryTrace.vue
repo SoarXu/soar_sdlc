@@ -39,7 +39,7 @@
     <el-table-column label="构建" width="96">
       <template #default="{row}">
         <router-link v-if="row.build_status" :to="{name:'devops',query:{module:'jenkins', tab:'builds',commitId:row.id}}">
-          <el-tag :type="tagType(row.build_status)">{{ runStates[row.build_status] || row.build_status }}</el-tag>
+          <el-tag :type="tagType(row.build_status)">{{ buildStatusLabel(row.build_status) }}</el-tag>
         </router-link>
         <span v-else>—</span>
       </template>
@@ -72,7 +72,7 @@
 <script setup>
 import { computed, ref, watch } from 'vue'
 import { Search } from '@element-plus/icons-vue'
-import { releaseStates, runStates, tagType } from '../../utils/delivery'
+import { buildStatusLabel, releaseStates, runStates, tagType } from '../../utils/delivery'
 
 const props = defineProps({ data: Object, keyword: String, page: Number, objectType: String, objectId: Number })
 const emit = defineEmits(['search', 'clearItem', 'version', 'deployments'])

@@ -1,39 +1,13 @@
 <template>
   <div class="git-workspace">
     <el-tabs v-model="activeTab" class="devops-tabs">
-      <el-tab-pane label="Git 平台" name="platforms">
-        <div class="project-tab-toolbar">
-          <span class="devops-tab-hint">先验证平台连接，再接入仓库与代码事件。</span>
-          <el-button type="primary" @click="openGitPlatformDialog">新增平台</el-button>
-        </div>
-        <el-table :data="gitPlatforms" stripe empty-text="暂无 Git 平台配置">
-          <el-table-column prop="name" label="配置名称" min-width="160" />
-          <el-table-column label="平台" width="120">
-            <template #default="{ row }"><el-tag effect="plain">{{ gitPlatformLabel(row.provider) }}</el-tag></template>
-          </el-table-column>
-          <el-table-column prop="base_url" label="服务地址" min-width="260" show-overflow-tooltip />
-          <el-table-column label="连接账号" width="150">
-            <template #default="{ row }">{{ row.authenticated_username || '-' }}</template>
-          </el-table-column>
-          <el-table-column label="状态" width="120">
-            <template #default="{ row }"><el-tag :type="gitPlatformStatusType(row.connection_status)">{{ gitPlatformStatusLabel(row.connection_status) }}</el-tag></template>
-          </el-table-column>
-          <el-table-column label="最近验证" width="180">
-            <template #default="{ row }">{{ row.last_verified_at || '-' }}</template>
-          </el-table-column>
-          <el-table-column label="操作" width="150" fixed="right">
-            <template #default="{ row }">
-              <el-tooltip content="测试连接" placement="top"><el-button circle :icon="Connection" :loading="testingGitPlatformId === row.id" @click="testGitPlatform(row)" /></el-tooltip>
-              <el-tooltip content="编辑配置" placement="top"><el-button circle :icon="Edit" @click="editGitPlatform(row)" /></el-tooltip>
-              <el-tooltip content="删除配置" placement="top"><el-button circle type="danger" :icon="Delete" @click="removeGitPlatform(row)" /></el-tooltip>
-            </template>
-          </el-table-column>
-        </el-table>
+      <el-tab-pane label="我的 Git 账号" name="platforms">
+        <GitAccounts :accounts="gitPlatforms" :admin="canAdmin" @changed="loadData" />
       </el-tab-pane>
 
       <el-tab-pane label="仓库管理" name="repositories">
         <RepositoryAccess :repositories="repositories" :platforms="gitPlatforms" :links="repoLinks" :admin="canAdmin"
-          :provider-name="gitPlatformLabel" @create="openRepositoryDialog" @edit="editRepository"
+          :provider-name="gitPlatformLabel" @edit="editRepository"
           @remove="removeRepository" @changed="loadData" />
       </el-tab-pane>
 
@@ -108,25 +82,6 @@
 
     </el-tabs>
 
-    <el-dialog v-model="gitPlatformDialogVisible" :title="editingGitPlatformId ? '编辑 Git 平台' : '新增 Git 平台'" width="600px">
-      <el-form label-position="top">
-        <div class="form-grid">
-          <el-form-item label="配置名称" required><el-input v-model="gitPlatformForm.name" maxlength="150" placeholder="例如：本地 Gitea" /></el-form-item>
-          <el-form-item label="平台类型" required>
-            <el-select v-model="gitPlatformForm.provider"><el-option v-for="item in gitPlatformOptions" :key="item.value" :label="item.label" :value="item.value" /></el-select>
-          </el-form-item>
-        </div>
-        <el-form-item label="服务地址" required>
-          <el-input v-model="gitPlatformForm.base_url" :placeholder="gitPlatformUrlPlaceholder(gitPlatformForm.provider)" />
-        </el-form-item>
-        <el-form-item label="访问令牌" required>
-          <el-input v-model="gitPlatformForm.access_token" type="password" show-password :placeholder="editingGitPlatformId ? '留空则保留现有令牌' : '输入个人访问令牌'" autocomplete="new-password" />
-        </el-form-item>
-        <el-form-item label="启用"><el-switch v-model="gitPlatformForm.enabled" /></el-form-item>
-      </el-form>
-      <template #footer><el-button @click="gitPlatformDialogVisible = false">取消</el-button><el-button type="primary" :loading="saving" @click="submitGitPlatform">保存</el-button></template>
-    </el-dialog>
-
     <el-dialog v-model="commitDialogVisible" title="录入 Git 提交" width="min(760px, 94vw)">
       <el-form label-position="top">
         <div class="form-grid">
@@ -188,7 +143,7 @@
       @stale="loadReviewData"
     />
 
-    <el-dialog v-model="repositoryDialogVisible" :title="editingRepositoryId ? '编辑仓库' : '新增仓库'" width="560px">
+    <el-dialog v-model="repositoryDialogVisible" title="编辑仓库" width="560px">
       <el-form label-position="top">
         <el-form-item label="仓库名称" required><el-input v-model="repositoryForm.name" /></el-form-item>
         <el-form-item label="仓库地址"><el-input v-model="repositoryForm.repository_url" /></el-form-item>
@@ -210,40 +165,37 @@
 
 <script setup>
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Connection, Delete, Edit } from '@element-plus/icons-vue'
 
+import GitAccounts from './GitAccounts.vue'
 import RepositoryAccess from './RepositoryAccess.vue'
 import ChangesPanel from './ChangesPanel.vue'
-import CommitHistoryTable from './CommitHistoryTable.vue'
 import CommitDiffViewer from '../CommitDiffViewer.vue'
 import WorkItemReviewDialog from '../WorkItemReviewDialog.vue'
 import CommitLinkDialog from './CommitLinkDialog.vue'
+import CommitHistoryTable from './CommitHistoryTable.vue'
 import ReviewCommitPicker from './ReviewCommitPicker.vue'
 import { activeReviewKeys, isMergeOnly, readyLinks, reviewKey } from './reviewSubmission'
 import { showActionError } from '../../utils/actionFeedback'
 import { typeLabel } from '../../utils/workbenchViewModel'
 import {
   devopsCapabilities, repositoryLinks, submitWorkItemReview, fetchCommitDiff,
-  createDevopsRepository,
-  createGitPlatform,
   deleteDevopsRepository,
-  deleteGitPlatform,
   fetchWorkItemReviews,
-  fetchGitPlatforms,
+  fetchGitAccounts,
+  finishGitOAuth,
   fetchDevopsCommit,
   fetchDevopsCommits,
   fetchDevopsRepositories,
   ingestDevopsCommit,
-  testGitPlatformConnection,
-  updateGitPlatform,
   updateDevopsRepository,
 } from '../../api/devops'
 
 const props = defineProps({ tab: { type: String, required: true } })
 const emit = defineEmits(['navigate'])
 const route = useRoute()
+const router = useRouter()
 const activeTab = computed({ get: () => props.tab, set: (value) => emit('navigate', value) })
 const gitPlatforms = ref([])
 const repositories = ref([])
@@ -306,10 +258,7 @@ const saving = ref(false)
 const commitDialogVisible = ref(false)
 const diffDialogVisible = ref(false)
 const repositoryDialogVisible = ref(false)
-const gitPlatformDialogVisible = ref(false)
 const editingRepositoryId = ref(null)
-const editingGitPlatformId = ref(null)
-const testingGitPlatformId = ref(null)
 const selectedWorkItemReview = ref(null)
 const workItemReviewDialogVisible = ref(false)
 
@@ -318,7 +267,6 @@ const gitPlatformOptions = [
   { label: 'GitLab', value: 'gitlab' },
   { label: 'GitHub', value: 'github' }
 ]
-const gitPlatformForm = reactive({ name: '', provider: 'gitea', base_url: '', access_token: '', enabled: true })
 const commitForm = reactive({ repository_id: null, commit_sha: '', branch_name: '', author_name: '', message: '', diff_text: '' })
 const repositoryForm = reactive({ provider: 'gitlab', name: '', repository_url: '', external_project_id: '', default_branch: '', enabled: 1 })
 
@@ -335,66 +283,9 @@ function reviewStatusType(value) {
   return { pending: 'warning', approved: 'success', rejected: 'danger' }[value] || 'info'
 }
 function gitPlatformLabel(value) { return gitPlatformOptions.find((item) => item.value === value)?.label || value || '-' }
-function gitPlatformStatusLabel(value) { return { pending: '待验证', connected: '已连接', failed: '连接失败' }[value] || '-' }
-function gitPlatformStatusType(value) { return { pending: 'info', connected: 'success', failed: 'danger' }[value] || 'info' }
-function gitPlatformUrlPlaceholder(provider) {
-  return {
-    gitea: '例如：http://10.56.0.242:3002',
-    gitlab: '例如：https://gitlab.example.com',
-    github: '例如：https://api.github.com'
-  }[provider]
-}
-function openGitPlatformDialog() {
-  editingGitPlatformId.value = null
-  Object.assign(gitPlatformForm, { name: '', provider: 'gitea', base_url: '', access_token: '', enabled: true })
-  gitPlatformDialogVisible.value = true
-}
-function editGitPlatform(row) {
-  editingGitPlatformId.value = row.id
-  Object.assign(gitPlatformForm, { name: row.name, provider: row.provider, base_url: row.base_url, access_token: '', enabled: Boolean(row.enabled) })
-  gitPlatformDialogVisible.value = true
-}
-async function submitGitPlatform() {
-  if (!gitPlatformForm.name.trim() || !gitPlatformForm.base_url.trim()) return ElMessage.warning('请填写配置名称和服务地址')
-  if (!editingGitPlatformId.value && !gitPlatformForm.access_token.trim()) return ElMessage.warning('请填写访问令牌')
-  saving.value = true
-  try {
-    const payload = { ...gitPlatformForm, name: gitPlatformForm.name.trim(), base_url: gitPlatformForm.base_url.trim(), enabled: gitPlatformForm.enabled ? 1 : 0 }
-    if (editingGitPlatformId.value && !payload.access_token) delete payload.access_token
-    if (editingGitPlatformId.value) await updateGitPlatform(editingGitPlatformId.value, payload)
-    else await createGitPlatform(payload)
-    gitPlatformDialogVisible.value = false
-    ElMessage.success('Git 平台配置已保存')
-    await loadData()
-  } finally {
-    saving.value = false
-  }
-}
-async function testGitPlatform(row) {
-  testingGitPlatformId.value = row.id
-  try {
-    const { data } = await testGitPlatformConnection(row.id)
-    ElMessage[data.connection_status === 'connected' ? 'success' : 'error'](data.last_error || `已连接账号：${data.authenticated_username}`)
-    await loadData()
-  } finally {
-    testingGitPlatformId.value = null
-  }
-}
-async function removeGitPlatform(row) {
-  await ElMessageBox.confirm(`确认删除 Git 平台配置“${row.name}”？`, '提示', { type: 'warning' })
-  await deleteGitPlatform(row.id)
-  ElMessage.success('Git 平台配置已删除')
-  await loadData()
-}
 function openCommitDialog() {
   Object.assign(commitForm, { repository_id: null, commit_sha: '', branch_name: '', author_name: '', message: '', diff_text: '' })
   commitDialogVisible.value = true
-}
-
-function openRepositoryDialog() {
-  editingRepositoryId.value = null
-  Object.assign(repositoryForm, { provider: 'gitlab', name: '', repository_url: '', external_project_id: '', default_branch: '', enabled: 1 })
-  repositoryDialogVisible.value = true
 }
 
 function editRepository(row) {
@@ -423,8 +314,7 @@ async function submitRepository() {
   saving.value = true
   try {
     const payload = { ...repositoryForm }
-    if (editingRepositoryId.value) await updateDevopsRepository(editingRepositoryId.value, payload)
-    else await createDevopsRepository(payload)
+    await updateDevopsRepository(editingRepositoryId.value, payload)
     repositoryDialogVisible.value = false
     await loadData()
   } finally {
@@ -471,7 +361,7 @@ function refreshVisibleReviews() {
 
 async function loadData() {
   const [platformRes, repoRes, links, capabilities] = await Promise.all([
-    fetchGitPlatforms(),
+    fetchGitAccounts(),
     fetchDevopsRepositories(), repositoryLinks(), devopsCapabilities(),
     loadReviewData()
   ])
@@ -482,8 +372,24 @@ async function loadData() {
   repositories.value = repoRes.data
 }
 
+async function completeAuthorization() {
+  const { state, code, error } = route.query
+  if (typeof state !== 'string' || (!code && !error)) return
+  const key = 'gitOAuth:' + state
+  const id = sessionStorage.getItem(key)
+  sessionStorage.removeItem(key)
+  await router.replace({ path: '/devops', query: { module: 'git', tab: 'platforms' } })
+  if (!id) return ElMessage.error('授权请求已失效，请重新授权')
+  if (error || typeof code !== 'string') return ElMessage.warning('未完成 Gitea 授权，原绑定保持不变')
+  try {
+    const { data } = await finishGitOAuth(id, { code, state })
+    ElMessage.success('已绑定 Gitea 账号 ' + data.username)
+  } catch (e) { showActionError(e, '授权失败，请重新授权') }
+}
+
 onMounted(async () => {
   document.addEventListener('visibilitychange', refreshVisibleReviews)
+  await completeAuthorization()
   await loadData()
   const commit = commitsById.value.get(Number(route.query.commitId))
   if (commit) await openDiff(commit)

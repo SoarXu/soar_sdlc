@@ -5,16 +5,19 @@ import secrets
 from cryptography.fernet import InvalidToken
 from fastapi import HTTPException
 from sqlalchemy import or_
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
+from app.views.repository_view import LinkCreate, RemoteRepositoryCreate
 
 from app.core.security import SecretConfigurationError, decrypt_integration_secret, encrypt_integration_secret
 from app.models.devops import DevopsCommit, DevopsCommitLink, DevopsGitPlatformConnection, DevopsJenkinsJob, DevopsRepository
-from app.models.devops_integration import ChangeRequest, DeliveryAction, RepositoryLink
+from app.models.devops_integration import ChangeRequest, DeliveryAction, RepositoryLink, RepositoryPipeline
 from app.models.jenkins import JenkinsBinding
 from app.models.project import Project
 from app.models.workflow_definition import WorkflowState
 from app.services import devops_service, work_item_review_service
-from app.services.gitea_client import GiteaClient, check_branch, check_sha, repo_path, validated_root
+from app.models.user import User
+from app.services.git_account_service import personal_client
+from app.services.gitea_client import check_branch, check_sha, repo_path, validated_root
 from app.services.gitea_merge import apply_history, history_records, verified_merge_only
 from app.services.project_permission_service import can_manage_project, visible_project_ids
 from app.services.repository_access import check_project, find_link, record, remote_for, require_link
@@ -39,9 +42,36 @@ def _secret(link):
         raise HTTPException(409, "无法读取 Webhook 密钥，请重新配置") from None
 
 
+def merge_policy(link):
+    return {key: getattr(link, key) for key in ("require_work_item", "require_code_review", "require_build")}
+
+
+def set_merge_policy(db, rid, actor, data):
+    link = require_link(db, rid, actor, manage=True, lock=True)
+    if data.require_code_review and not data.require_work_item:
+        raise HTTPException(422, "代码评审需要同时启用工作项关联检查")
+    if data.require_build and not link.require_build:
+        pipeline = db.query(RepositoryPipeline).filter_by(repository_id=rid, enabled=True).first()
+        if not pipeline or not pipeline.verify_job_id:
+            raise HTTPException(409, "请先在 Jenkins 中配置并启用此仓库的验证流水线")
+    before = merge_policy(link)
+    after = data.model_dump()
+    for key, value in after.items():
+        setattr(link, key, value)
+    record(db, link.project_id, rid, actor, "repository.merge_policy", before=before, after=after)
+    db.commit()
+    return after
+
+
 def describe(db, link, actor):
     project = db.get(Project, link.project_id)
+    creator = db.get(User, link.created_by)
+    action = db.query(DeliveryAction).filter_by(repository_id=link.repository_id, action="repository.link").first()
+    details = action.details if action else {}
     return {
+        "merge_policy": merge_policy(link),
+        "created_by": link.created_by, "creator_name": creator.full_name if creator else None,
+        "git_username": details.get("git_username"), "remote_created": details.get("remote_created", False),
         "repository_id": link.repository_id, "project_id": link.project_id, "project_name": project.name,
         "connection_id": link.connection_id, "remote_id": link.remote_id, "full_name": link.full_name,
         "enabled": link.enabled, "installed": bool(link.hook_id), "last_event_at": link.last_event_at,
@@ -62,10 +92,26 @@ def create_link(db, actor, data):
     check_project(db, data.project_id, actor, manage=True)
     callback = validated_root(data.install_hook.base_url) if data.install_hook else None
     connection = db.query(DevopsGitPlatformConnection).filter_by(id=data.connection_id).with_for_update().first()
-    remote = GiteaClient(connection).repository(data.remote_id)
+    if not actor.is_system_admin and (data.install_hook or data.webhook_secret or getattr(data, "repository_id", None)):
+        raise HTTPException(403, "由系统管理员配置 Webhook 或接入已登记的仓库")
+    client = personal_client(db, actor, data.connection_id)
+    encrypted = _encrypt(data.webhook_secret)
+    if isinstance(data, RemoteRepositoryCreate):
+        remote = client.create_repository(data)
+        link_data = LinkCreate(project_id=data.project_id, connection_id=data.connection_id,
+                               remote_id=remote["id"], install_hook=data.install_hook)
+        try:
+            return _bind_remote(db, actor, link_data, remote, callback, encrypted, client.username, True)
+        except (HTTPException, SQLAlchemyError) as exc:
+            db.rollback()
+            raise HTTPException(409, f"远端仓库 {remote['full_name']} 已创建，请刷新关联列表，未关联时选择导入已有仓库") from exc
+    return _bind_remote(db, actor, data, client.repository(data.remote_id), callback, encrypted, client.username, False)
+
+
+def _bind_remote(db, actor, data, remote, callback, encrypted, git_username, created):
     if remote["archived"]:
         raise HTTPException(409, "不能接入已归档仓库")
-    if db.query(RepositoryLink.id).filter_by(connection_id=connection.id, remote_id=data.remote_id).first():
+    if db.query(RepositoryLink.id).filter_by(connection_id=data.connection_id, remote_id=data.remote_id).first():
         raise HTTPException(409, "此远端仓库已有项目关联")
     if data.repository_id:
         repo = db.query(DevopsRepository).filter_by(id=data.repository_id, deleted=0).with_for_update().first()
@@ -97,11 +143,12 @@ def create_link(db, actor, data):
     repo.default_branch = remote["default_branch"]
     db.add(repo)
     db.flush()
-    link = RepositoryLink(repository_id=repo.id, connection_id=connection.id, project_id=data.project_id,
+    link = RepositoryLink(repository_id=repo.id, connection_id=data.connection_id, project_id=data.project_id,
                           remote_id=data.remote_id, full_name=remote["full_name"], created_by=actor.id,
-                          secret_encrypted=_encrypt(data.webhook_secret), callback_base_url=callback)
+                          secret_encrypted=encrypted, callback_base_url=callback)
     db.add(link)
-    record(db, link.project_id, repo.id, actor, "repository.link", remote_id=link.remote_id)
+    record(db, link.project_id, repo.id, actor, "repository.link", remote_id=link.remote_id,
+           git_username=git_username, remote_created=created)
     try:
         db.commit()
     except IntegrityError:
@@ -141,7 +188,7 @@ def install_hook(db, rid, actor, data):
         return describe(db, link, actor)
     link.callback_base_url = base
     url = base + describe(db, link, actor)["webhook_path"]
-    link.hook_id = remote_for(db, link).install_hook(link.full_name, link.hook_id, url, _secret(link))
+    link.hook_id = remote_for(db, link, actor=actor).install_hook(link.full_name, link.hook_id, url, _secret(link))
     record(db, link.project_id, rid, actor, "repository.install_hook", hook=link.hook_id)
     db.commit()
     return describe(db, link, actor)
@@ -234,6 +281,14 @@ def commit_link_options(db, actor, commit_id, kind, keyword, page, page_size):
     return {"items": [dict(row._mapping) for row in rows], "total": total, "page": page, "page_size": page_size}
 
 
+def pull_links(db, ids):
+    pairs = (db.query(DevopsCommitLink.object_type, DevopsCommitLink.object_id)
+             .join(DevopsCommit, DevopsCommit.id == DevopsCommitLink.commit_id)
+             .filter(DevopsCommit.id.in_(ids), DevopsCommit.is_merge_only.is_(False), DevopsCommit.deleted == 0)
+             .distinct().order_by(DevopsCommitLink.object_type, DevopsCommitLink.object_id))
+    return [{"object_type": kind, "object_id": item_id} for kind, item_id in pairs]
+
+
 def edit_reference(db, actor, commit_id, kind, item_id, *, remove=False):
     commit = devops_service._get_commit(db, commit_id)
     link = require_link(db, commit.repository_id, actor, manage=True, lock=True)
@@ -246,14 +301,15 @@ def edit_reference(db, actor, commit_id, kind, item_id, *, remove=False):
     if remove and existing:
         if (kind, item_id) in reviews_for_commits(db, [commit_id]).get(commit_id, {}):
             raise HTTPException(409, "已经进入评审的提交需保留关联历史")
-        pulls = db.query(ChangeRequest).filter_by(repository_id=link.repository_id)
-        if any(commit_id in pr.commit_ids and ref in pr.links for pr in pulls):
-            raise HTTPException(409, "请先在合并请求中调整工作项并同步")
         db.delete(existing)
         record(db, link.project_id, link.repository_id, actor, "commit.unlink", commit_id=commit_id, **ref)
     if not remove and not existing:
         db.add(DevopsCommitLink(commit_id=commit_id, **ref))
         record(db, link.project_id, link.repository_id, actor, "commit.link", commit_id=commit_id, **ref)
+    db.flush()
+    for pr in db.query(ChangeRequest).filter_by(repository_id=link.repository_id):
+        if commit_id in pr.commit_ids:
+            pr.links = pull_links(db, pr.commit_ids)
     db.commit()
     return {"linked": not remove}
 

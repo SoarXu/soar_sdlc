@@ -4,14 +4,18 @@ export const releaseStates = { draft: '待测试', testing: '测试中', verifie
 export const runStates = { pending: '待调度', dispatching: '发送中', queued: '已排队', running: '运行中',
   success: '成功', failure: '失败', unstable: '不稳定', aborted: '已取消', unknown: '待核对',
   error: '调度失败', not_built: '未执行' }
+const buildStates = { ...runStates, pending: '待触发', failed: '失败', aborted: '已中止', error: '触发异常', not_built: '未构建' }
+export const buildStatusLabel = value => buildStates[value?.toLowerCase()] || value || '—'
 export const actionNames = { environment: '新增环境', release: '创建版本', evidence: '关联测试单',
   submit: '申请发布', decision: '审批', deploy: '部署', rollback: '回滚', reconcile: '核对结果' }
 export const pending = status => ['pending', 'dispatching', 'queued', 'running', 'unknown'].includes(status)
 export const dateTime = value => value ? value.replace('T', ' ').slice(0, 19) : '—'
 export const tagType = value => {
-  if (['approved', 'verified', 'released', 'success'].includes(value)) return 'success'
-  if (['failure', 'error', 'rejected', 'unstable'].includes(value)) return 'danger'
-  if (['unknown', 'pending', 'testing'].includes(value)) return 'warning'
+  const status = value?.toLowerCase()
+  if (['connected', 'approved', 'verified', 'released', 'success'].includes(status)) return 'success'
+  if (['failed', 'failure', 'error', 'rejected'].includes(status)) return 'danger'
+  if (['unknown', 'pending', 'queued', 'testing', 'unstable'].includes(status)) return 'warning'
+  if (['running', 'dispatching'].includes(status)) return 'primary'
   return 'info'
 }
 
@@ -24,14 +28,14 @@ export function targetEnvironments(data, release) {
   })
 }
 
-export function releaseActions(data, release) {
-  if (data.read_only || data.deployments.some(d => d.release_id === release.id && pending(d.status))) return []
-  const actions = []
-  if (data.can_test && !['released', 'draft'].includes(release.status)) actions.push('evidence')
 export function hasProduction(data, release) {
   return data.environments.some(e => e.enabled && e.kind === 'production' && e.repository_id === release.repository_id)
 }
 
+export function releaseActions(data, release) {
+  if (data.read_only || data.deployments.some(d => d.release_id === release.id && pending(d.status))) return []
+  const actions = []
+  if (data.can_test && !['released', 'draft'].includes(release.status)) actions.push('evidence')
   if (data.can_manage) {
     if (hasProduction(data, release)) {
       if (['verified', 'rejected'].includes(release.status)) actions.push('submit')

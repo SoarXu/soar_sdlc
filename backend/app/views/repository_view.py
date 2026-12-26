@@ -7,17 +7,46 @@ class Input(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
 
+class OAuthSettings(Input):
+    client_id: str = Field(min_length=1, max_length=255)
+    client_secret: SecretStr | None = None
+    redirect_uri: str = Field(max_length=600)
+    scope: str = Field(default="read:user write:repository", min_length=1, max_length=255,
+                       pattern=r"^[a-zA-Z0-9:_. -]+$")
+
+
+class OAuthCallback(Input):
+    code: SecretStr
+    state: str = Field(min_length=32, max_length=128)
+
+
 class HookInstall(Input):
     base_url: str = Field(min_length=1, max_length=600)
 
 
-class LinkCreate(Input):
-    repository_id: int | None = Field(default=None, gt=0)
+class LinkOptions(Input):
     project_id: int = Field(gt=0)
     connection_id: int = Field(gt=0)
-    remote_id: int = Field(gt=0)
     webhook_secret: SecretStr | None = Field(default=None, min_length=8, max_length=512)
     install_hook: HookInstall | None = None
+
+
+class LinkCreate(LinkOptions):
+    repository_id: int | None = Field(default=None, gt=0)
+    remote_id: int = Field(gt=0)
+
+
+class RemoteRepositoryCreate(LinkOptions):
+    name: str = Field(min_length=1, max_length=100, pattern=r"^[A-Za-z0-9_-][A-Za-z0-9_.-]*$")
+    organization: str = Field(default="", max_length=40, pattern=r"^([A-Za-z0-9_-][A-Za-z0-9_.-]*)?$")
+    description: str = Field(default="", max_length=255)
+    private: bool = True
+
+
+class MergePolicy(Input):
+    require_work_item: bool
+    require_code_review: bool
+    require_build: bool
 
 
 class LinkSettings(Input):
@@ -64,5 +93,7 @@ class PipelineSettings(Input):
     target_branch: str = Field(min_length=1, max_length=255)
     verify_job_id: int | None = Field(default=None, gt=0)
     package_job_id: int | None = Field(default=None, gt=0)
+    cd_job_id: int | None = Field(default=None, gt=0)
+    auto_deploy_test: bool = False
     publish_status: bool = False
     enabled: bool = True

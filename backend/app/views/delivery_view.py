@@ -1,6 +1,6 @@
 from typing import Literal
 
-from pydantic import Field
+from pydantic import BaseModel, Field
 
 from app.views.repository_view import Input
 
@@ -16,10 +16,16 @@ class EnvironmentToggle(Input):
     enabled: bool
 
 
-class ReleaseCreate(Input):
-    project_id: int = Field(gt=0)
+class ReleaseArtifact(BaseModel):
     build_id: int = Field(gt=0)
     artifact: str = Field(min_length=1, max_length=1000)
+
+
+class ReleaseCreate(Input):
+    project_id: int = Field(gt=0)
+    build_id: int | None = Field(default=None, gt=0)
+    artifact: str | None = Field(default=None, min_length=1, max_length=1000)
+    artifacts: list[ReleaseArtifact] | None = Field(default=None, min_length=1, max_length=50)
     version: str = Field(min_length=1, max_length=100, pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_.+-]*$")
     iteration_id: int | None = Field(default=None, gt=0)
     component_id: int | None = Field(default=None, gt=0)

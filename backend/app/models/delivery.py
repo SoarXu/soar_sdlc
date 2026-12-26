@@ -39,6 +39,7 @@ class DeliveryRelease(Base):
     artifact: Mapped[str] = mapped_column(String(1000))
     artifact_url: Mapped[str] = mapped_column(Text)
     digest: Mapped[str] = mapped_column(String(64))
+    artifacts: Mapped[list | None] = mapped_column(JSON)
     notes: Mapped[str] = mapped_column(Text)
     status: Mapped[str] = mapped_column(String(32), default="draft")
     evidence: Mapped[dict | None] = mapped_column(JSON)

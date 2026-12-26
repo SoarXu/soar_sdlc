@@ -28,7 +28,7 @@
       </el-empty>
       <el-empty v-else-if="!loading" description="本轮未包含 Git 提交" :image-size="80" />
       <el-form label-position="top" class="work-item-review-decision-form">
-        <el-form-item label="不通过理由" required>
+        <el-form-item label="不通过理由（仅驳回时必填）">
           <el-input v-model="remark" type="textarea" :rows="3" maxlength="1000" show-word-limit placeholder="代码评审不通过时必填" />
         </el-form-item>
       </el-form>

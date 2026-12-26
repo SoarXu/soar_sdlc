@@ -4,7 +4,7 @@ import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Thread
 from types import SimpleNamespace
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, parse_qs
 
 import pytest
 from cryptography.fernet import Fernet
@@ -41,7 +41,10 @@ def git_remote(monkeypatch):
             self.wfile.write(body.encode() if isinstance(body, str) else json.dumps(body).encode())
 
         def do_GET(self):
-            if self.headers.get("Authorization") != "token " + state.token:
+            auth = self.headers.get("Authorization")
+            if auth in ("Bearer oauth-test", "Bearer rotated-token") and self.path == "/api/v1/user":
+                return self.result({"login": "oauth-user"})
+            if auth not in ("token " + state.token, "Bearer rotated-token", "Bearer oauth-test"):
                 return self.result({}, 401)
             path = urlsplit(self.path).path.removeprefix("/api/v1")
             state.gets.append(path)
@@ -83,11 +86,22 @@ def git_remote(monkeypatch):
             return self.result({}, 404)
 
         def do_POST(self):
-            if self.headers.get("Authorization") != "token " + state.token:
+            if self.path == "/login/oauth/access_token":
+                params = parse_qs(self.rfile.read(int(self.headers["Content-Length"])).decode())
+                state.exchange = params
+                token = "rotated-token" if "refresh_token" in params else "oauth-test"
+                return self.result({"access_token": token, "refresh_token": "refresh-test", "expires_in": getattr(state, "expires", 3600)})
+            if self.headers.get("Authorization") not in ("token " + state.token, "Bearer rotated-token", "Bearer oauth-test"):
                 return self.result({}, 401)
             data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             path = self.path.removeprefix("/api/v1/repos/team/orders")
             state.posts.append((path, data))
+            if path in ("/api/v1/user/repos", "/api/v1/orgs/team/repos"):
+                if data["name"] == "taken":
+                    return self.result({}, 409)
+                owner = "tester" if path.endswith("/user/repos") else "team"
+                state.repo["full_name"] = f"{owner}/{data['name']}"
+                return self.result(state.repo, 201)
             if path == "/hooks":
                 if getattr(state, "deny_hook", False):
                     return self.result({"message": state.token}, 403)
@@ -120,7 +134,62 @@ def connect_git(client, remote):
     assert r.status_code == 201, r.text
     cid = r.json()["id"]
     assert client.post(f"{BASE}/git-platforms/{cid}/test").json()["connection_status"] == "connected"
+    config = {"client_id": "app", "client_secret": "test-secret", "redirect_uri": "http://localhost:5173/devops"}
+    assert client.put(f"{BASE}/git-platforms/{cid}/oauth", json=config).status_code == 204
+    authorize_git(client, cid)
     return cid
+
+
+def authorize_git(client, cid, headers=None):
+    path = f"{BASE}/git-accounts/{cid}/oauth"
+    url = client.post(path + "/start", headers=headers).json()["url"]
+    state = parse_qs(urlsplit(url).query)["state"][0]
+    assert client.post(path + "/callback", headers=headers, json={"code": "test", "state": state}).status_code == 200
+
+
+def test_git_oauth_authorization_and_refresh(client, git_remote):
+    git_remote.expires = 30
+    cid = connect_git(client, git_remote)
+    admin = f"{BASE}/git-platforms/{cid}/oauth"
+    path = f"{BASE}/git-accounts/{cid}/oauth"
+    config = {"client_id": "app", "client_secret": "test-secret", "redirect_uri": "http://localhost:5173/devops"}
+    assert client.put(admin, headers=OUTSIDE, json=config).status_code == 403
+    assert client.put(admin, json=config).status_code == 204
+    assert "test-secret" not in client.get(admin).text
+    start = client.post(path + "/start").json()
+    query = parse_qs(urlsplit(start["url"]).query)
+    assert query["code_challenge_method"] == ["S256"]
+    body = {"state": query["state"][0], "code": "test-code"}
+    assert client.post(path + "/callback", headers=OUTSIDE, json=body).status_code == 400
+    result = client.post(path + "/callback", json=body)
+    assert result.json() == {"username": "oauth-user"}
+    assert git_remote.exchange["code"] == ["test-code"]
+    assert client.post(path + "/callback", json=body).status_code == 400
+    assert client.get(BASE + "/git-accounts").json()[0]["oauth_bound"]
+    assert client.get(f"{BASE}/git-platforms/{cid}/repositories").json()[0]["id"] == 23
+    assert git_remote.exchange["refresh_token"] == ["refresh-test"]
+    assert client.delete(admin).status_code == 204
+    assert not client.get(BASE + "/git-accounts").json()[0]["verified"]
+
+
+def test_personal_git_accounts_are_isolated(client, git_remote):
+    cid = connect_git(client, git_remote)
+    path = f"{BASE}/git-accounts/{cid}"
+    listing = BASE + "/git-accounts"
+    discover = f"{BASE}/git-platforms/{cid}/repositories"
+    assert client.get(listing, headers=OUTSIDE).json()[0]["authenticated_username"] is None
+    assert client.get(BASE + "/git-platforms", headers=OUTSIDE).status_code == 403
+    assert client.get(discover, headers=OUTSIDE).status_code == 403
+    assert client.post(path + "/verify", headers=OUTSIDE, json={"access_token": git_remote.token}).status_code == 422
+    assert client.put(path, headers=OUTSIDE, json={"access_token": git_remote.token}).status_code == 405
+    assert client.get(discover, headers=OUTSIDE).status_code == 403
+    authorize_git(client, cid, OUTSIDE)
+    assert git_remote.token not in client.get(listing, headers=OUTSIDE).text
+    assert client.get(discover, headers=OUTSIDE).status_code == 200
+    assert client.post(path + "/verify").status_code == 200
+    assert client.delete(path, headers=OUTSIDE).status_code == 204
+    assert client.get(discover, headers=OUTSIDE).status_code == 403
+    assert client.get(listing).json()[0]["authenticated_username"] == "oauth-user"
 
 
 def repo_link(client, remote, item, **kwargs):
@@ -147,6 +216,26 @@ def signed(client, rid, body, *, delivery="evt-1", event="push", secret=SECRET):
 def push(sha, message, ref="feature/orders"):
     return {"repository": {"id": 23, "full_name": "team/orders"}, "ref": f"refs/heads/{ref}", "after": sha,
             "commits": [{"id": sha, "message": message, "author": {"name": "Example"}}]}
+
+
+@pytest.mark.parametrize("org,owner", [("", "tester"), ("team", "team")])
+def test_create_remote_repository(client, git_remote, org, owner):
+    task = _configured_item("task")
+    data = {"connection_id": connect_git(client, git_remote), "project_id": task["project_id"],
+            "name": "orders", "organization": org, "description": "Orders"}
+    url = LINKS + "/create"
+    assert client.post(url, json=data, headers=OUTSIDE).status_code == 403
+    assert client.post(url, json={**data, "name": "../orders"}).status_code == 422
+    assert not git_remote.posts
+    assert client.post(url, json={**data, "name": "taken"}).status_code == 409
+    assert not client.get(LINKS).json()
+    response = client.post(url, json=data)
+    assert response.status_code == 201, response.text
+    assert git_remote.posts[-1] == ("/api/v1/orgs/team/repos" if org else "/api/v1/user/repos",
+                                    {"name": "orders", "description": "Orders", "auto_init": True, "private": True})
+    link = client.get(LINKS).json()[0]
+    assert link["full_name"] == f"{owner}/orders"
+    assert link["remote_id"] == 23 and link["project_id"] == task["project_id"]
 
 
 def test_discover_bind_existing_repo_install_hook_explicitly_and_pause(client, git_remote):

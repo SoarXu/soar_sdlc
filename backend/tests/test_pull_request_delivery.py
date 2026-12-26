@@ -9,7 +9,7 @@ from test_repository_integration import (
 
 
 def pull(remote_git, task, sha=SHA, *, merged=False):
-    remote_git.commits[sha] = git_commit(sha, "feature")
+    remote_git.commits[sha] = git_commit(sha, f"TASK-{task['id']} feature")
     result = {"number": 5, "title": f"TASK-{task['id']} order totals", "body": "calculate",
               "state": "closed" if merged else "open", "merged": merged,
               "head": {"sha": sha, "ref": "feature/totals", "repo": {"id": 23}},
@@ -30,7 +30,39 @@ def pipeline(client, git_remote, remote, task):
     data = {"target_branch": "main", "verify_job_id": job["id"], "publish_status": True}
     response = client.put(f"{LINKS}/{rid}/pipeline", json=data)
     assert response.status_code == 200, response.text
+    assert client.put(f"{LINKS}/{rid}/merge-policy", json={
+        "require_work_item": True, "require_code_review": True, "require_build": True}).status_code == 200
     return rid, job
+
+
+def test_commit_policy_and_live_links(client, git_remote):
+    task = _configured_item("task")
+    rid = repo_link(client, git_remote, task)
+    url = f"{LINKS}/{rid}/merge-policy"
+    event = pull(git_remote, task, NEXT)
+    git_remote.pull_commits = [git_commit(SHA, "unlinked"), git_remote.commits[NEXT]]
+    assert signed(client, rid, event, event="pull_request").status_code == 200
+    def current():
+        return client.get(BASE + "/pulls").json()[0]["gate"]
+    gate = current()
+    assert gate["ready"] and gate["linked"] == 1 and gate["total"] == 2
+    assert gate["commits"][0]["links"] == []
+    policy = dict(require_work_item=True, require_code_review=False, require_build=False)
+    assert client.put(url, headers=OUTSIDE, json=policy).status_code == 403
+    assert client.put(url, json={**policy, "require_build": True}).status_code == 409
+    assert client.put(url, json={**policy, "require_work_item": False, "require_code_review": True}).status_code == 422
+    assert client.put(url, json=policy).status_code == 200
+    assert not current()["ready"]
+    cid = gate["commits"][0]["id"]
+    ref = {"object_type": "task", "object_id": task["id"]}
+    assert client.post(f"{BASE}/commits/{cid}/links", json=ref).status_code == 200
+    assert current()["ready"]
+    assert client.put(url, json={**policy, "require_code_review": True}).status_code == 200
+    assert not current()["ready"]
+    git_remote.pulls[0]["mergeable"] = False
+    assert client.post(f"{LINKS}/{rid}/pulls/sync").status_code == 200
+    assert client.put(url, json={**policy, "require_work_item": False}).status_code == 200
+    assert not current()["ready"]
 
 
 def test_create_branch_and_pr_only_in_managed_repo_and_explicit_sync(client, git_remote):
@@ -159,7 +191,7 @@ def test_verification_recovers_late_queue_result_without_duplicate_build(client,
     assert gate["build_passed"] and not gate["ready"] and not gate["run_error"]
 
 
-def test_resync_cannot_reuse_old_gate_when_pr_target_changes(client, git_remote, remote):
+def test_retarget_preserves_commit_reviews_but_requires_matching_build(client, git_remote, remote):
     task = _configured_item("task")
     rid, job = pipeline(client, git_remote, remote, task)
     event = pull(git_remote, task)
@@ -173,7 +205,8 @@ def test_resync_cannot_reuse_old_gate_when_pr_target_changes(client, git_remote,
     assert client.get(BASE + "/pulls").json()[0]["gate"]["review_passed"]
     git_remote.pulls[0]["base"]["ref"] = "release"
     assert client.post(f"{LINKS}/{rid}/pulls/sync").status_code == 200
-    assert not client.get(BASE + "/pulls").json()[0]["gate"]["review_passed"]
+    gate = client.get(BASE + "/pulls").json()[0]["gate"]
+    assert gate["review_passed"] and not gate["configured"] and not gate["ready"]
 
 
 def test_merged_pull_can_retry_failed_package_and_trace_landed_artifact(client, git_remote, remote):

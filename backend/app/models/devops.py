@@ -30,6 +30,37 @@ class DevopsGitPlatformConnection(Base):
     delete_time: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
 
+class GitOAuthConfig(Base):
+    __tablename__ = "devops_git_oauth_configs"
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
+    client_id: Mapped[str] = mapped_column(String(255))
+    secret_encrypted: Mapped[str] = mapped_column(Text)
+    redirect_uri: Mapped[str] = mapped_column(String(600))
+    scope: Mapped[str] = mapped_column(String(255))
+
+
+class GitOAuthState(Base):
+    __tablename__ = "devops_git_oauth_states"
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    connection_id: Mapped[int] = mapped_column(BigInteger)
+    user_id: Mapped[int] = mapped_column(BigInteger)
+    state_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    verifier: Mapped[str] = mapped_column(Text)
+    expires: Mapped[int] = mapped_column(BigInteger)
+
+
+class GitAccount(Base):
+    __tablename__ = "devops_git_accounts"
+
+    __table_args__ = (UniqueConstraint("user_id", "connection_id", name="uk_git_account_user_platform"),)
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    user_id: Mapped[int] = mapped_column(BigInteger)
+    connection_id: Mapped[int] = mapped_column(BigInteger)
+    username: Mapped[str] = mapped_column(String(255))
+    token_encrypted: Mapped[str] = mapped_column(Text)
+    verified: Mapped[bool] = mapped_column(Boolean)
+
+
 class DevopsRepository(Base):
     __tablename__ = "devops_repositories"
 

@@ -481,7 +481,7 @@ def list_jobs(db: Session, actor: User):
              .order_by(DevopsJenkinsJob.id.desc()))
     deploy_ids = {row.job_id for row in db.query(DeliveryEnvironment.job_id)}
     pipelines = db.query(RepositoryPipeline).filter_by(enabled=True)
-    pipeline_ids = {j for p in pipelines for j in (p.verify_job_id, p.package_job_id) if j}
+    pipeline_ids = {j for p in pipelines for j in (p.verify_job_id, p.package_job_id, p.cd_job_id) if j}
     return [dict(_job_read(*row), is_deployment=row[0].id in deploy_ids, is_pipeline=row[0].id in pipeline_ids)
             for row in _visible(db, query, actor)]
 

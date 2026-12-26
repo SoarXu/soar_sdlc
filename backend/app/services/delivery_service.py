@@ -2,6 +2,7 @@
 from datetime import datetime, timedelta
 import hashlib
 import json
+import re
 
 from fastapi import HTTPException
 from sqlalchemy import func, or_
@@ -121,7 +122,7 @@ def _check_source(db, pid, build, artifact, *, rollback=False):
     _require(commit and not commit.deleted and commit.repository_id == job.repository_id
              and commit.commit_sha == build.commit_sha, "无法核对构建对应的提交")
     check_sha(commit.commit_sha)
-    rule = db.query(RepositoryPipeline).filter_by(repository_id=job.repository_id, enabled=True).one_or_none()
+    rule = db.query(RepositoryPipeline).filter_by(repository_id=job.repository_id, enabled=True).order_by(RepositoryPipeline.id.desc()).first()
     if rule and not rollback:
         _require(rule.verify_job_id != build.job_id, "PR 验证 Job 不能作为发布构建")
         if rule.package_job_id:
@@ -131,6 +132,30 @@ def _check_source(db, pid, build, artifact, *, rollback=False):
     _require(not payload.get("test_failed"), "构建报告存在失败用例")
     _require(any(file.get("name") == artifact for file in payload.get("artifacts", [])), "所选制品不属于该构建")
     return job, client.artifact_digest(job.job_name, build.build_number, artifact)
+
+
+def _service_name(artifact: str) -> str:
+    """Derive a stable service key from the InnovateX package name."""
+    name = artifact.rsplit("/", 1)[-1]
+    match = re.search(r"(?:^|[-_])((?:inventory|meeting|notice)-service)(?:[-_]\d+)?(?:[-_][a-f0-9]{40})?\.zip$", name)
+    return match.group(1) if match else name.rsplit(".", 1)[0]
+
+
+def _release_artifacts(release):
+    """Return all immutable artifacts, including legacy single-artifact releases."""
+    rows = release.artifacts or []
+    if rows:
+        return rows
+    return [{"build_id": release.build_id, "artifact": release.artifact, "artifact_url": release.artifact_url,
+             "digest": release.digest, "repository_id": release.repository_id, "commit_id": release.commit_id,
+             "commit_sha": release.commit_sha, "service": _service_name(release.artifact)}]
+
+
+def _artifacts_json(release):
+    return json.dumps([
+        {"service": item.get("service") or _service_name(item["artifact"]), "artifact": item["artifact"],
+         "url": item["artifact_url"], "sha256": item["digest"], "commit_sha": item["commit_sha"],
+         "build_id": item["build_id"]} for item in _release_artifacts(release)], separators=(",", ":"))
 
 
 def _is_package(db, build):
@@ -154,24 +179,39 @@ def create_release(db, actor, data):
                          Iteration.deleted == 0).first(), "迭代不属于所选项目")
     _require(not db.query(DeliveryRelease.id).filter_by(project_id=data.project_id, version=data.version).first(),
              "项目中已存在该版本")
-    build = _get(db, DevopsJenkinsBuild, data.build_id, lock=False)
-    job, (url, digest) = _check_source(db, data.project_id, build, data.artifact)
-    row = DeliveryRelease(**data.model_dump(), component_name=component_name, repository_id=job.repository_id, commit_id=build.commit_id,
-                          commit_sha=build.commit_sha, artifact_url=url, digest=digest, created_by=actor.id)
+    selections = data.artifacts or ([{"build_id": data.build_id, "artifact": data.artifact}]
+                                    if data.build_id and data.artifact else [])
+    _require(selections, "请选择至少一个构建制品")
+    verified = []
+    for selection in selections:
+        build_id = selection.build_id if hasattr(selection, "build_id") else selection["build_id"]
+        artifact_name = selection.artifact if hasattr(selection, "artifact") else selection["artifact"]
+        build = _get(db, DevopsJenkinsBuild, build_id, lock=False)
+        job, (url, digest) = _check_source(db, data.project_id, build, artifact_name)
+        verified.append({"build_id": build.id, "artifact": artifact_name, "service": _service_name(artifact_name), "artifact_url": url,
+                         "digest": digest, "repository_id": job.repository_id, "commit_id": build.commit_id,
+                         "commit_sha": build.commit_sha})
+    first = verified[0]
+    row = DeliveryRelease(**{k: v for k, v in data.model_dump().items() if k not in {"build_id", "artifact", "artifacts"}},
+                          build_id=first["build_id"], artifact=first["artifact"], artifact_url=first["artifact_url"],
+                          digest=first["digest"], artifacts=verified, component_name=component_name,
+                          repository_id=first["repository_id"], commit_id=first["commit_id"],
+                          commit_sha=first["commit_sha"], created_by=actor.id)
     db.add(row)
     record(db, row.project_id, row.repository_id, actor, "release.create", version=row.version, build_id=row.build_id,
-           digest=digest)
+           digest=first["digest"])
     _save_unique(db, "项目中已存在该版本")
     db.refresh(row)
     return row
 
 
 def verify_artifact(db, release, *, rollback=False):
-    build = _get(db, DevopsJenkinsBuild, release.build_id, lock=False)
-    job, (url, digest) = _check_source(db, release.project_id, build, release.artifact, rollback=rollback)
-    _require(job.repository_id == release.repository_id and build.commit_id == release.commit_id
-             and release.commit_sha == build.commit_sha and release.artifact_url == url and release.digest == digest,
-             "构建来源或制品摘要已变化，禁止部署")
+    for item in _release_artifacts(release):
+        build = _get(db, DevopsJenkinsBuild, item["build_id"], lock=False)
+        job, (url, digest) = _check_source(db, release.project_id, build, item["artifact"], rollback=rollback)
+        _require(job.repository_id == item.get("repository_id", release.repository_id) and build.commit_id == item.get("commit_id")
+                 and item.get("commit_sha") == build.commit_sha and item.get("artifact_url") == url
+                 and item.get("digest") == digest, "构建来源或制品摘要已变化，禁止部署")
 
 
 def _test_snapshot(db, release, deployment, test_run_id):
@@ -234,6 +274,9 @@ def approval(db, actor, rid, decision=None):
     row = _get(db, DeliveryRelease, rid)
     _manage(db, row.project_id, actor)
     _ensure_idle(db, rid)
+    _require(db.query(DeliveryEnvironment.id).filter_by(
+        project_id=row.project_id, repository_id=row.repository_id, kind="production", enabled=True
+    ).first(), "此仓库未启用生产环境，测试通过后即可完成交付，无需审批")
     if decision is None:
         _require(row.status in {"verified", "rejected"}, "请完成测试验证后再申请发布")
         _verify_evidence(db, row)
@@ -274,9 +317,6 @@ def _preflight(db, env, release, rollback):
 
 def enqueue(db, actor, release_id, env_id, *, origin=None, reason=""):
     release = _get(db, DeliveryRelease, release_id)
-    _require(db.query(DeliveryEnvironment.id).filter_by(
-        project_id=row.project_id, repository_id=row.repository_id, kind="production", enabled=True
-    ).first(), "此仓库未启用生产环境，测试通过后即可完成交付，无需审批")
     _manage(db, release.project_id, actor)
     _ensure_idle(db, release_id)
     env = _get(db, DeliveryEnvironment, env_id)
@@ -324,9 +364,13 @@ def deployment_parameters(db, run, available):
     _require(env.pending_deployment_id == row.id and run.job_id == env.job_id
              and env.current_deployment_id == row.previous_id, "环境记录已变化")
     _preflight(db, env, release, row.action == "rollback")
+    artifacts = _release_artifacts(release)
+    _require(len(artifacts) == 1 or "ARTIFACTS_JSON" in available, "多制品部署需要 Job 支持 ARTIFACTS_JSON")
     data = {"ARTIFACT_URL": release.artifact_url, "ARTIFACT_SHA256": release.digest, "SDLC_ENVIRONMENT": env.name,
             "SDLC_DEPLOYMENT_ID": str(row.id), "COMMIT_SHA": release.commit_sha,
             "SDLC_VERSION": release.version, "SDLC_ACTION": row.action}
+    if "ARTIFACTS_JSON" in available:
+        data["ARTIFACTS_JSON"] = _artifacts_json(release)
     return {k: v for k, v in data.items() if k in available}
 
 
@@ -355,6 +399,8 @@ def reconcile(db, actor, deployment_id, data):
                  and params.get("SDLC_DEPLOYMENT_ID") == str(row.id)
                  and params.get("SDLC_ENVIRONMENT") == env.name and params.get("ARTIFACT_URL") == release.artifact_url
                  and params.get("ARTIFACT_SHA256") == release.digest, "远端构建未结束或参数与部署记录不一致")
+        if "ARTIFACTS_JSON" in params:
+            _require(params.get("ARTIFACTS_JSON") == _artifacts_json(release), "远端构建的制品清单与部署记录不一致")
         status = str(result.get("result") or "").lower()
         _require(status in {"success", "aborted", "failure", "unstable", "not_built"}, "未获得明确构建结果")
         run.status = status
@@ -366,6 +412,30 @@ def reconcile(db, actor, deployment_id, data):
     sync_deployments(db, deployment_id)
     db.refresh(row)
     return row
+
+
+def _qa_links(db, run, row, release):
+    job = db.get(DevopsJenkinsJob, run.job_id)
+    if not job or job.job_name != "InnovateX-CD-QA" or not run.build_number:
+        return []
+    try:
+        _, _, client = _job(db, job.id, row.project_id)
+        report = client._request(f"/job/InnovateX-CD-QA/{int(run.build_number)}/artifact/deployment.json")[0]
+        if report.get("deployment") != str(row.id) or report.get("success") is not True:
+            return []
+        links = []
+        artifacts = _release_artifacts(release)
+        if len(report["services"]) != len(artifacts):
+            return []
+        for service, item in zip(report["services"], artifacts):
+            if (service["sha256"] != item["digest"] or service["site"] != _service_name(item["artifact"])
+                    or not re.fullmatch(r"http://127[.]0[.]0[.]1:810[123]/", service["url"])):
+                return []
+            links.append({"name": service["site"], "url": service["url"]})
+        return links
+    except (HTTPException, KeyError, TypeError, ValueError):
+        # Optional report metadata must never leave a completed environment locked.
+        return []
 
 
 def sync_deployments(db, deployment_id=None):
@@ -387,6 +457,8 @@ def sync_deployments(db, deployment_id=None):
         env.pending_deployment_id = None
         row.finished_at = datetime.now()
         if row.status == "success":
+            if links := _qa_links(db, run, row, release):
+                row.snapshot = {**row.snapshot, "services": links}
             env.current_deployment_id = row.id
             if row.action == "deploy":
                 if env.kind == "test":

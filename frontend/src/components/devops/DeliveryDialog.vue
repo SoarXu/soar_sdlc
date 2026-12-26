@@ -30,11 +30,11 @@
           <el-input v-model.trim="form.version" placeholder="例如 v1.2.0" maxlength="100" />
         </el-form-item>
         <el-form-item label="成功构建的归档制品" required>
-          <el-select v-model="form.index" filterable placeholder="选择已核对提交的制品" no-data-text="暂无可用制品，请检查 Jenkins 构建和归档配置">
+          <el-select v-model="form.indices" multiple filterable placeholder="选择一个或多个已核对提交的制品" no-data-text="暂无可用制品，请检查 Jenkins 构建和归档配置">
             <el-option v-for="(f, index) in data.artifacts" :key="index" :value="index"
                        :label="f.job_name + ' #' + f.build_number + ' · ' + f.artifact" />
           </el-select>
-          <code v-if="file">{{ file.commit_sha }}</code>
+          <code v-if="files.length">{{ files[0].commit_sha }}</code>
         </el-form-item>
         <el-form-item label="关联迭代">
           <el-select v-model="form.iteration_id" clearable filterable placeholder="可选，关联后需要同迭代测试单">
@@ -116,8 +116,8 @@ import { showActionError } from '../../utils/actionFeedback'
 const props = defineProps({ action: String, row: Object, data: Object })
 const emit = defineEmits(['close', 'saved'])
 const saving = ref(false)
-const form = reactive({ kind: 'test', confirmed_not_started: false, reason: '', remark: '', notes: '' })
-const file = computed(() => props.data.artifacts[form.index])
+const form = reactive({ kind: 'test', confirmed_not_started: false, reason: '', remark: '', notes: '', indices: [] })
+const files = computed(() => (form.indices || []).map(index => props.data.artifacts[index]).filter(Boolean))
 const tests = computed(() => props.data.test_runs.filter(t =>
   t.status === 'finished' && (!props.row.iteration_id || t.iteration_id === props.row.iteration_id)))
 const targets = computed(() => props.action === 'deploy' ? targetEnvironments(props.data, props.row) : [])
@@ -126,7 +126,7 @@ const previous = computed(() => props.data.deployments.find(d => d.id === props.
 const danger = computed(() => props.action === 'rollback' || target.value?.kind === 'production' || form.confirmed_not_started)
 const valid = computed(() => ({
   environment: form.job_id && form.name,
-  release: file.value && form.version,
+  release: files.value.length > 0 && form.version,
   evidence: form.test_run_id,
   submit: true,
   decision: form.decision && (form.decision !== 'reject' || form.remark),
@@ -144,8 +144,8 @@ async function save() {
     if (action === 'environment') {
       await createEnvironment({ project_id, name: form.name, job_id: form.job_id, kind: form.kind })
     } else if (action === 'release') {
-      const { build_id, artifact } = file.value
-      await createRelease({ project_id, version: form.version, build_id, artifact, notes: form.notes,
+      await createRelease({ project_id, version: form.version,
+        artifacts: files.value.map(file => ({ build_id: file.build_id, artifact: file.artifact })), notes: form.notes,
         iteration_id: form.iteration_id || null, component_id: form.component_id || null })
     } else if (action === 'rollback') {
       await rollbackDeployment(row.id, form.reason)

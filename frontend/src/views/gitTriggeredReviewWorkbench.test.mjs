@@ -23,7 +23,7 @@ test('workbench keeps pending reviews in the unified active-iteration list', () 
 
 test('DevOps has one review queue and keeps commit history read only', () => {
   const tabs = [...devopsSource.matchAll(/<el-tab-pane label="([^"]+)"/g)].map((match) => match[1])
-  assert.deepEqual(tabs, ['Git 平台', '仓库管理', '分支管理', '提交记录', '合并请求', '代码评审'])
+  assert.deepEqual(tabs, ['我的 Git 账号', '仓库管理', '分支管理', '提交记录', '合并请求', '代码评审'])
   assert.doesNotMatch(devopsSource, /reviewCommit\(|markDevopsCommitReviewed|fetchCodeReviewTasks|标记已评审/)
   assert.doesNotMatch(apiSource, /\/reviewed|\/review-tasks/)
   assert.match(devopsSource, /关联工作项/)

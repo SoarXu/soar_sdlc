@@ -4,6 +4,7 @@
 
 <script setup>
 import { computed } from 'vue'
+import { priorityLabel, priorityLevel } from '../utils/referenceLabels'
 
 const props = defineProps({
   value: {
@@ -12,7 +13,6 @@ const props = defineProps({
   }
 })
 
-const legacyPriorityValues = { high: '1', medium: '3', low: '5' }
-const normalized = computed(() => legacyPriorityValues[props.value] || String(props.value || '-'))
-const title = computed(() => `需求优先级 ${normalized.value}，1 最高，5 最低`)
+const normalized = computed(() => priorityLevel(props.value))
+const title = computed(() => `等级 ${priorityLabel(props.value)}，1 最高，5 最低`)
 </script>

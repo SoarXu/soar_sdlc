@@ -17,7 +17,7 @@
           :users="users"
           @executed="loadData"
         />
-        <el-tag size="large">{{ iteration.status_name || '-' }}</el-tag>
+        <ProjectStatusTag :item="iteration" size="large" />
       </div>
     </div>
 
@@ -414,6 +414,7 @@ import RequirementPriorityBadge from '../components/RequirementPriorityBadge.vue
 import LdapProposerSelect from '../components/work-items/LdapProposerSelect.vue'
 import RichTextPasteEditor from '../components/RichTextPasteEditor.vue'
 import WorkflowActionButtons from '../components/WorkflowActionButtons.vue'
+import ProjectStatusTag from '../components/ProjectStatusTag.vue'
 import { loadCloseReasonMap } from '../utils/closeReasonTooltip'
 import { labelById, userLabel } from '../utils/referenceLabels'
 import { actionErrorMessage, canCreateWorkItem, canDeleteWorkItem, canExecuteWorkItem, canManageProject, canManageTestCase, currentUserFromStorage } from '../utils/permissions'

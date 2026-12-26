@@ -9,7 +9,7 @@
 
     <section class="admin-overview-grid">
       <el-card
-        v-for="module in adminModules"
+        v-for="module in visibleModules"
         :key="module.key"
         class="admin-entry-card"
         shadow="hover"
@@ -34,11 +34,16 @@
 
 <script setup>
 import { Connection, Key, Setting, UserFilled } from '@element-plus/icons-vue'
+import { computed, onMounted, ref } from 'vue'
+import { devopsCapabilities } from '../api/devops'
 import { useRouter } from 'vue-router'
 
 import { adminModules } from '../utils/adminModules'
 
 const router = useRouter()
+const admin = ref(false)
+const visibleModules = computed(() => adminModules.filter(item => item.key !== 'git-platforms' || admin.value))
+onMounted(async () => { admin.value = (await devopsCapabilities()).data.can_admin })
 
 function openModule(path) {
   router.push(path)

@@ -1,5 +1,14 @@
 import { http } from './http'
 
+export const fetchGitAccounts = () => http.get('/devops/git-accounts')
+export const getGitOAuth = id => http.get(`/devops/git-platforms/${id}/oauth`)
+export const saveGitOAuth = (id, data) => http.put(`/devops/git-platforms/${id}/oauth`, data)
+export const disableGitOAuth = id => http.delete(`/devops/git-platforms/${id}/oauth`)
+export const startGitOAuth = id => http.post(`/devops/git-accounts/${id}/oauth/start`)
+export const finishGitOAuth = (id, data) => http.post(`/devops/git-accounts/${id}/oauth/callback`, data, { timeout: 20000 })
+export const verifyGitAccount = id => http.post(`/devops/git-accounts/${id}/verify`)
+export const unbindGitAccount = id => http.delete(`/devops/git-accounts/${id}`)
+
 export function fetchGitPlatforms() {
   return http.get('/devops/git-platforms')
 }
@@ -27,6 +36,7 @@ export function fetchDevopsRepositories() {
 export const devopsCapabilities = () => http.get('/devops/capabilities')
 export const repositoryLinks = params => http.get('/devops/repository-links', { params })
 export const discoverRepositories = (id, page) => http.get(`/devops/git-platforms/${id}/repositories`, { params: { page } })
+export const createRemoteRepository = data => http.post('/devops/repository-links/create', data, { timeout: 45000 })
 export const connectRepository = data => http.post('/devops/repository-links', data, { timeout: 30000 })
 export const configureRepository = (id, data) => http.patch(`/devops/repository-links/${id}`, data)
 export const installRepositoryHook = (id, data) => http.post(`/devops/repository-links/${id}/install-hook`, data, { timeout: 20000 })

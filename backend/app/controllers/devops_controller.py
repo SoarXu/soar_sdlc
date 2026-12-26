@@ -45,7 +45,7 @@ router.include_router(delivery_controller.router)
 @router.get("/git-platforms", response_model=list[DevopsGitPlatformConnectionRead])
 def list_git_platform_connections(
     db: Session = Depends(get_db),
-    _current_user=Depends(get_current_user),
+    _admin=Depends(require_system_admin),
 ):
     return git_platform_service.list_connections(db)
 

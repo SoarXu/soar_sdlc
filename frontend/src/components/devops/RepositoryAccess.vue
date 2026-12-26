@@ -1,19 +1,22 @@
 <template>
   <div class="project-tab-toolbar">
     <span class="muted">已关联 {{ links.length }} 个仓库 · 关联后推送只登记提交，按需发起评审。</span>
-    <div v-if="admin">
-      <el-button @click="emit('create')">新增仓库</el-button>
-      <el-button type="primary" :icon="Download" @click="open('link')">从 Gitea 导入</el-button>
+    <div>
+      <el-button @click="open('create')">新增仓库</el-button>
+      <el-button type="primary" :icon="Download" @click="open('link')">导入已有仓库</el-button>
     </div>
   </div>
-  <el-table :data="rows" stripe row-key="id" empty-text="暂无仓库，可从已验证的 Gitea 连接导入">
-    <el-table-column label="仓库名称 / 地址" min-width="200" show-overflow-tooltip>
+  <el-table :data="rows" stripe row-key="id" empty-text="暂无仓库，可从已验证的 Git 平台连接导入">
+    <el-table-column label="仓库名称 / 地址" min-width="200">
       <template #default="{ row }">
-        <strong>{{ row.name }}</strong>
-        <div class="sub">{{ row.repository_url || '未填写地址' }}</div>
+        <strong class="repo-name">{{ repositoryIdentity(row).name }}</strong>
+        <div class="sub repo-url" :title="row.repository_url">{{ row.repository_url || '未填写地址' }}</div>
       </template>
     </el-table-column>
-    <el-table-column label="所属项目" min-width="125" show-overflow-tooltip>
+    <el-table-column label="所有者" min-width="94" show-overflow-tooltip>
+      <template #default="{ row }">{{ repositoryIdentity(row).owner }}</template>
+    </el-table-column>
+    <el-table-column label="所属项目" min-width="100" show-overflow-tooltip>
       <template #default="{ row }">
         <router-link v-if="row.link" :to="{name: 'project-detail', params: {id: row.link.project_id}}">{{ row.link.project_name }}</router-link>
         <span v-else class="muted">未关联</span>
@@ -24,7 +27,14 @@
         <div class="sub">{{ row.default_branch || '—' }}</div>
       </template>
     </el-table-column>
-    <el-table-column label="接入状态" min-width="115">
+    <el-table-column label="创建人 / 关联人" min-width="122">
+      <template #default="{ row }">
+        <span v-if="row.link">{{ row.link.creator_name }} · {{ row.link.remote_created ? '创建' : '关联' }}</span>
+        <span v-else>—</span>
+        <div class="sub">{{ row.link?.git_username }}</div>
+      </template>
+    </el-table-column>
+    <el-table-column label="接入状态" min-width="132">
       <template #default="{ row }">
         <el-tag v-if="row.link" :type="!row.link.enabled ? 'info' : row.link.last_event_at ? 'success' : 'warning'">
           {{ !row.link.enabled ? '已停用' : row.link.last_event_at ? '已收到事件' : '等待事件' }}
@@ -33,7 +43,7 @@
         <div class="sub" v-if="row.link?.last_event_at">{{ fmt(row.link.last_event_at) }}</div>
       </template>
     </el-table-column>
-    <el-table-column label="操作" width="194" fixed="right">
+    <el-table-column label="操作" width="200" fixed="right">
       <template #default="{ row }">
         <template v-if="!row.link && admin">
           <el-button v-if="row.provider === 'gitea'" link type="primary" @click="open('link', row)">关联项目</el-button>
@@ -43,25 +53,44 @@
         <template v-if="row.link">
           <el-button link type="primary" @click="open('hook', row)">Webhook</el-button>
           <el-button v-if="row.link.can_manage" link type="primary" :disabled="!row.link.enabled" @click="open('sync', row)">同步提交</el-button>
+          <el-button v-if="row.link.can_manage" link type="primary" :disabled="!row.link.enabled" @click="policyDialog.open(row.link)">合并策略</el-button>
           <el-button v-if="row.link.can_manage" link @click="toggle(row)">{{ row.link.enabled ? '停用' : '启用' }}</el-button>
         </template>
       </template>
     </el-table-column>
   </el-table>
+  <MergePolicyDialog ref="policyDialog" @changed="emit('changed')" />
   <el-dialog v-model="visible" :title="title" width="min(540px, 94vw)" :close-on-click-modal="false"
              :show-close="!saving" :close-on-press-escape="!saving" align-center @closed="secret = ''">
     <el-form label-position="top" :disabled="saving" class="access-form" @submit.prevent>
-      <template v-if="mode === 'link'">
-        <el-alert v-if="!connections.length" type="warning" :closable="false" title="请在 Git 平台中先验证 Gitea 连接" />
-        <el-form-item label="Gitea 连接" required>
-          <el-select v-model="form.connection_id" @change="browse(1)">
-            <el-option v-for="c in connections" :key="c.id" :value="c.id" :label="c.name" />
+      <template v-if="creating || mode === 'link'">
+        <el-alert v-if="!connections.length" type="warning" :closable="false" title="请先在「我的 Git 账号」绑定 Gitea，并确认管理员已验证平台连接" />
+        <el-form-item label="Git 平台连接" required>
+          <el-select v-model="form.connection_id" @change="creating ? draft.organization = '' : browse(1)">
+            <el-option v-for="c in connections" :key="c.id" :value="c.id" :label="c.name + ' · ' + c.authenticated_username" />
           </el-select>
         </el-form-item>
-        <el-form-item label="远端仓库" required>
+        <template v-if="creating">
+          <el-form-item label="仓库名称" required>
+            <el-input v-model.trim="draft.name" maxlength="100" placeholder="例如 order-service" />
+          </el-form-item>
+          <el-form-item label="组织（选填）">
+            <el-input v-model.trim="draft.organization" maxlength="40" :placeholder="'留空则创建到连接账号 ' + account + ' 下'" />
+          </el-form-item>
+          <el-form-item label="仓库描述">
+            <el-input v-model.trim="draft.description" maxlength="255" placeholder="选填" />
+          </el-form-item>
+          <el-checkbox v-model="draft.private">私有仓库</el-checkbox>
+          <span v-if="!draft.private" class="sub">将创建公开仓库</span>
+        </template>
+        <el-form-item v-else label="远端仓库" required>
           <div class="remote">
-            <el-select v-model="form.remote_id" filterable :loading="loading" placeholder="选择仓库" no-data-text="本页没有可选仓库">
-              <el-option v-for="r in remote" :key="r.id" :label="r.full_name" :value="r.id" :disabled="r.archived" />
+            <el-select v-model="form.remote_id" filterable :loading="loading" placeholder="按仓库名称、所有者或地址搜索" no-data-text="本页没有可选仓库">
+              <el-option v-for="r in remote" :key="r.id" :value="r.id" :disabled="r.archived" class="remote-option"
+                         :label="r.identity.name + ' · ' + (r.repository_url || r.full_name)">
+                <div class="remote-title"><strong>{{ r.identity.name }}</strong><span>{{ r.identity.owner }}</span></div>
+                <div class="sub" :title="r.repository_url">{{ r.repository_url || r.full_name }}</div>
+              </el-option>
             </el-select>
             <el-button-group v-if="page > 1 || remote.length === 50">
               <el-button :disabled="loading || page <= 1" @click="browse(page - 1)">上一页</el-button>
@@ -74,7 +103,7 @@
             <el-option v-for="p in projects" :key="p.id" :value="p.id" :label="p.name" />
           </el-select>
         </el-form-item>
-        <section class="hook-config" aria-label="Webhook 配置">
+        <section v-if="admin" class="hook-config" aria-label="Webhook 配置">
           <div class="hook-title">
             <el-checkbox v-model="install">关联时在 Gitea 安装 Webhook</el-checkbox>
             <el-button link type="primary" :aria-expanded="advanced" @click="advanced = !advanced">
@@ -155,24 +184,30 @@
 import { computed, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { ArrowDown, Download } from '@element-plus/icons-vue'
+import MergePolicyDialog from './MergePolicyDialog.vue'
 import { fetchProjects } from '../../api/projects'
-import { repositoryEvents, retryEvent, configureRepository, connectRepository, discoverRepositories, installRepositoryHook, syncRepository } from '../../api/devops'
+import { repositoryEvents, retryEvent, configureRepository, createRemoteRepository, connectRepository, discoverRepositories, installRepositoryHook, syncRepository } from '../../api/devops'
 import { generateWebhookSecret, linkPayload } from '../../utils/repositoryWebhook'
 import { showActionError } from '../../utils/actionFeedback'
+import { repositoryIdentity } from './repositoryIdentity'
 
+const policyDialog = ref(null)
 const props = defineProps({ repositories: Array, platforms: Array, links: Array, admin: Boolean, providerName: Function })
-const emit = defineEmits(['changed', 'create', 'edit', 'remove'])
-const connections = computed(() => props.platforms.filter(p => p.provider === 'gitea' && p.enabled && p.connection_status === 'connected'))
+const emit = defineEmits(['changed', 'edit', 'remove'])
+const connections = computed(() => props.platforms.filter(p => p.provider === 'gitea' && p.enabled && p.verified && p.connection_status === 'connected'))
 const rows = computed(() => props.repositories.map(r => ({ ...r, link: props.links.find(l => l.repository_id === r.id) })))
 const mode = ref('link')
 const selected = ref(null)
-const title = computed(() => ({ link: selected.value ? '关联项目' : '从 Gitea 导入', sync: '同步提交', hook: 'Webhook 设置' }[mode.value]))
+const title = computed(() => ({ create: '新增仓库', link: selected.value ? '关联项目' : '导入已有仓库', sync: '同步提交', hook: 'Webhook 设置' }[mode.value]))
 const visible = ref(false)
 const saving = ref(false)
 const loading = ref(false)
 const projects = ref([])
 const remote = ref([])
 const form = reactive({})
+const creating = computed(() => mode.value === 'create')
+const account = computed(() => connections.value.find(c => c.id === form.connection_id)?.authenticated_username || '')
+const draft = reactive({})
 const branch = ref('')
 const callback = ref('')
 const secret = ref('')
@@ -180,6 +215,7 @@ const install = ref(true)
 const advanced = ref(false)
 const installationError = ref('')
 const saveLabel = computed(() => {
+  if (creating.value) return '创建并关联'
   if (mode.value === 'link') return install.value ? '关联并安装' : '确认关联'
   if (mode.value === 'sync') return '开始同步'
   return installationError.value ? '重试安装' : '安装 Webhook'
@@ -227,7 +263,7 @@ async function browse(num) {
   try {
     const { data } = await discoverRepositories(form.connection_id, num)
     if (request !== id) return
-    remote.value = data
+    remote.value = data.map(r => ({ ...r, identity: repositoryIdentity(r) }))
     form.remote_id = data.find(r => String(r.id) === selected.value?.external_project_id)?.id
   } catch (error) { showActionError(error, '获取远端仓库失败') }
   finally { if (request === id) loading.value = false }
@@ -236,7 +272,7 @@ async function open(action, row = null) {
   mode.value = action
   installationError.value = ''
   secret.value = ''
-  install.value = true
+  install.value = props.admin
   advanced.value = false
   selected.value = row
   callback.value = row?.link?.callback_base_url || window.location.origin
@@ -247,10 +283,11 @@ async function open(action, row = null) {
     events.value = []
     return refreshEvents()
   }
-  if (action !== 'link') return
+  if (action !== 'link' && !creating.value) return
+  Object.assign(draft, { name: '', organization: '', description: '', private: true })
   Object.assign(form, { repository_id: row?.id, remote_id: undefined, project_id: undefined,
     connection_id: connections.value[0]?.id })
-  if (form.connection_id) browse(1)
+  if (!creating.value && form.connection_id) browse(1)
   try { projects.value = (await fetchProjects()).data }
   catch (error) { showActionError(error, '加载项目失败') }
 }
@@ -280,8 +317,12 @@ function rotate() {
   })
 }
 function save() {
-  if (mode.value === 'link') {
-    if (!form.project_id || !form.remote_id || !form.connection_id) return ElMessage.warning('请选择 Gitea 连接、仓库和项目')
+  if (creating.value || mode.value === 'link') {
+    if (!form.project_id || !form.connection_id) return ElMessage.warning('请选择平台连接和项目')
+    if (!creating.value && !form.remote_id) return ElMessage.warning('请选择远端仓库')
+    const validName = /^[A-Za-z0-9_-][A-Za-z0-9_.-]*$/
+    if (creating.value && !validName.test(draft.name)) return ElMessage.warning('仓库名称可用字母、数字、下划线、短横线和点，不能以点开头')
+    if (creating.value && draft.organization && !validName.test(draft.organization)) return ElMessage.warning('请填写有效的组织名称')
     if (secret.value && secret.value.length < 8) {
       advanced.value = true
       return ElMessage.warning('自定义密钥至少 8 个字符，也可留空由系统自动生成')
@@ -292,8 +333,9 @@ function save() {
     }
   }
   perform(async () => {
-    if (mode.value === 'link') {
-      const { data } = await connectRepository(linkPayload(form, secret.value, install.value, callback.value))
+    if (creating.value || mode.value === 'link') {
+      const payload = linkPayload(form, secret.value, install.value, callback.value)
+      const { data } = creating.value ? await createRemoteRepository({ ...payload, ...draft }) : await connectRepository(payload)
       secret.value = ''
       if (data.installation_error) {
         selected.value = { id: data.repository_id, name: data.full_name, link: data }
@@ -334,8 +376,14 @@ function save() {
 .event-title { margin-top: 16px; }
 .muted, .sub, small { color: var(--el-text-color-secondary); font-size: 13px; line-height: 1.6; }
 .sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+.repo-name { overflow-wrap: anywhere; }
+.repo-url { white-space: normal; word-break: normal; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 .remote { display: flex; width: 100%; gap: 8px; }
 .remote .el-button-group { flex-shrink: 0; }
+.remote-option { height: auto; padding-block: 6px; line-height: 20px; }
+.remote-title { display: flex; justify-content: space-between; gap: 12px; }
+.remote-title strong, .remote-title span { overflow: hidden; text-overflow: ellipsis; }
+.remote-title span { color: var(--el-text-color-secondary); font-size: 12px; }
 code { overflow-wrap: anywhere; color: var(--el-color-primary); line-height: 1.65; }
 p { line-height: 1.65; }
 a { color: var(--el-color-primary); text-decoration: none; }

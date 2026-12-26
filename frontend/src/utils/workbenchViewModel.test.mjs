@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
+import * as labels from './referenceLabels.js'
 
 import {
   buildWorkbenchViewModel,
@@ -21,6 +22,14 @@ const dashboardPageSource = readFileSync(new URL('../views/DashboardView.vue', i
 assert.match(dashboardApiSource, /fetchWorkbenchItems/, '工作台应提供服务端分页请求')
 assert.match(dashboardApiSource, /\/dashboard\/workbench\/items/, '工作台分页请求应使用专用接口')
 assert.match(dashboardPageSource, /fetchWorkbenchItems\(/, '工作台页面应加载服务端分页数据')
+const priorityColumn = dashboardPageSource.match(/<el-table-column label="优先级"[\s\S]*?<\/el-table-column>/)?.[0]
+assert.match(priorityColumn, /:value="row\.priority"/, '工作台缺陷优先级应和服务端筛选、排序使用相同的字段')
+assert.doesNotMatch(priorityColumn, /row\.severity/, '未设置优先级时也不能显示严重程度')
+assert.equal(labels.priorityLabel('high'), '高（1）')
+assert.equal(labels.priorityLabel('medium'), '中（3）')
+assert.equal(labels.priorityLabel('low'), '低（5）')
+assert.equal(labels.priorityLabel('4'), '4')
+assert.equal(labels.priorityLabel(null), '-')
 assert.match(dashboardPageSource, /page:\s*currentPage\.value/, '工作台请求应携带当前页')
 assert.match(dashboardPageSource, /page_size:\s*pageSize\.value/, '工作台请求应携带每页条数')
 assert.match(dashboardPageSource, /const runtimeItems = \(data\.items \|\| \[\]\)/, '工作流动作只能按当前页数据加载')

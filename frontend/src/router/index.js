@@ -61,6 +61,7 @@ const routes = [
       { path: 'roles', name: 'roles', component: RolesView },
       { path: 'workflow', name: 'workflow', component: WorkflowView },
       { path: 'exception-rules', name: 'exception-rules', component: ExceptionRulesView },
+      { path: 'admin/git-platforms', name: 'git-platforms', component: () => import('../views/GitPlatformsView.vue') },
       { path: 'admin/ldap', name: 'ldap-integration', component: LdapIntegrationView }
     ]
   }

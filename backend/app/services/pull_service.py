@@ -2,10 +2,9 @@
 from datetime import datetime
 
 from fastapi import HTTPException
-from sqlalchemy import func
 
 from app.db.session import SessionLocal
-from app.models.devops import DevopsCommit, DevopsJenkinsBuild, DevopsJenkinsJob, DevopsRepository, WorkItemReviewRound
+from app.models.devops import DevopsCommit, DevopsJenkinsBuild, DevopsJenkinsJob, DevopsRepository, DevopsCommitLink
 from app.models.devops_integration import ChangeRequest, RepositoryLink, RepositoryPipeline
 from app.models.jenkins import JenkinsBinding, JenkinsRun
 from app.services import devops_service, repository_service
@@ -29,21 +28,24 @@ def branches(db, rid, actor, page):
 
 def create_branch(db, rid, actor, data):
     link = require_link(db, rid, actor, manage=True)
-    source = remote_for(db, link)
+    source = remote_for(db, link, actor=actor)
     params = {"new_branch_name": check_branch(data.name), "old_branch_name": check_branch(data.source)}
     branch = source.create_branch(link.full_name, **params)
-    record(db, link.project_id, rid, actor, "branch.create", **params)
+    record(db, link.project_id, rid, actor, "branch.create", git_username=source.username, **params)
     db.commit()
     return {"name": branch["name"], "sha": (branch.get("commit") or {}).get("id")}
 
 
-def pipeline_for(db, rid):
-    return db.query(RepositoryPipeline).filter_by(repository_id=rid).one_or_none()
+def pipeline_for(db, rid, target_branch=None):
+    query = db.query(RepositoryPipeline).filter_by(repository_id=rid)
+    if target_branch:
+        query = query.filter_by(target_branch=target_branch)
+    return query.first()
 
 
 def configure(db, rid, actor, data):
     from app.services.jenkins_service import _managed_job
-    from app.services.delivery_service import guard_job
+    from app.services.delivery_service import guard_job, environment_for_job
     link = require_link(db, rid, actor, manage=True, lock=True)
     check_branch(data.target_branch)
     if data.enabled:
@@ -61,7 +63,18 @@ def configure(db, rid, actor, data):
             params = job_parameters(JenkinsClient(connection).job(job.job_name))
             if "COMMIT_SHA" not in params:
                 raise HTTPException(422, "流水线 Job 必须定义 COMMIT_SHA 字符串参数")
-    pipeline = pipeline_for(db, rid) or RepositoryPipeline(repository_id=rid)
+    if data.auto_deploy_test and not data.cd_job_id:
+        raise HTTPException(422, "启用自动部署测试环境时必须选择 CD 部署 Job")
+    if data.cd_job_id:
+        if data.cd_job_id in {data.verify_job_id, data.package_job_id}:
+            raise HTTPException(409, "CD 部署 Job 不能与验证或打包 Job 相同")
+        cd_job, cd_binding, _ = _managed_job(db, data.cd_job_id)
+        environment = environment_for_job(db, data.cd_job_id)
+        if (cd_job.repository_id != rid or cd_binding.project_id != link.project_id or
+                not environment or environment.project_id != link.project_id or
+                environment.repository_id != rid or environment.kind != "test"):
+            raise HTTPException(409, "CD Job 必须绑定当前项目仓库的测试环境")
+    pipeline = pipeline_for(db, rid, data.target_branch) or RepositoryPipeline(repository_id=rid)
     for key, value in data.model_dump().items():
         setattr(pipeline, key, value)
     db.add(pipeline)
@@ -75,7 +88,9 @@ def pipelines(db, actor):
              .join(RepositoryLink, RepositoryLink.repository_id == RepositoryPipeline.repository_id)
              .filter(RepositoryLink.project_id.in_(visible_project_ids(db, actor))))
     return [{"repository_id": p.repository_id, "target_branch": p.target_branch, "enabled": p.enabled,
-             "verify_job_id": p.verify_job_id, "package_job_id": p.package_job_id, "publish_status": p.publish_status}
+             "verify_job_id": p.verify_job_id, "package_job_id": p.package_job_id,
+             "cd_job_id": p.cd_job_id, "auto_deploy_test": p.auto_deploy_test,
+             "publish_status": p.publish_status}
             for p in query]
 
 
@@ -106,7 +121,7 @@ def _enqueue(db, pr, pipeline, commit, mode, *, retry=False):
 def validate_run(db, run, job, commit):
     column = ChangeRequest.verify_run_id if run.trigger_mode == "verify" else ChangeRequest.package_run_id
     pr = db.query(ChangeRequest).filter(column == run.id).first()
-    pipeline = pipeline_for(db, job.repository_id)
+    pipeline = pipeline_for(db, job.repository_id, pr.target_branch)
     if (not pr or not commit or not pipeline or not pipeline.enabled or pipeline.target_branch != pr.target_branch
             or pr.repository_id != job.repository_id or commit.repository_id != job.repository_id):
         return False
@@ -129,8 +144,6 @@ def _snapshot(db, link, client, data, *, trigger=False):
     row = db.query(ChangeRequest).filter_by(repository_id=rid, number=number).with_for_update().first()
     if not row:
         row = ChangeRequest(repository_id=rid, number=number)
-    if row.id and row.target_branch != target:
-        row.review_floor = db.query(func.max(WorkItemReviewRound.id)).scalar() or 0
     if row.head_sha != sha or row.target_branch != target:
         row.published = row.last_error = row.verify_run_id = None
     row.title = (data.get("title") or "")[:500]
@@ -148,25 +161,17 @@ def _snapshot(db, link, client, data, *, trigger=False):
         raw_commits.reverse()
     if raw_commits[-1].get("sha") != sha:
         raise HTTPException(409, "合并请求的提交列表不完整或已更新，请重新同步")
-    text = row.title + "\n" + (data.get("body") or "")[:16000] + "\n" + branch
     commits = []
     for item in raw_commits:
         commit = repository_service.save_commit(db, client, link, item, branch)
         if not commit:
             raise HTTPException(409, "合并请求包含已清理的提交，请核对仓库")
-        if not commit.is_merge_only:
-            text += "\n" + (commit.message or "")
         commits.append(commit)
-    row.links = devops_service.resolve_commit_references(db, text, project_id=link.project_id)
     row.commit_ids = [item.id for item in commits]
-    for commit in commits:
-        if commit.is_merge_only:
-            continue
-        for ref in row.links:
-            devops_service._ensure_commit_link(db, commit.id, ref["object_type"], ref["object_id"])
+    row.links = repository_service.pull_links(db, row.commit_ids)
     db.add(row)
     db.flush()
-    pipeline = pipeline_for(db, rid)
+    pipeline = pipeline_for(db, rid, target)
     if row.state == "open" and trigger:
         _enqueue(db, row, pipeline, commits[-1], "verify")
     if row.state == "merged" and data.get("merge_commit_sha"):
@@ -174,7 +179,7 @@ def _snapshot(db, link, client, data, *, trigger=False):
         metadata = client.call(f"{path}/git/commits/{row.merge_sha}")
         if metadata.get("sha") != row.merge_sha:
             raise HTTPException(409, "无法确认目标分支实际合并的提交")
-        landed = repository_service.save_commit(db, client, link, metadata, target, extra_message=text, pull=data)
+        landed = repository_service.save_commit(db, client, link, metadata, target, pull=data)
         if trigger:
             _enqueue(db, row, pipeline, landed, "package")
     return row
@@ -193,12 +198,12 @@ def receive_pull(db, link, client, payload):
 
 def create_pull(db, rid, actor, data):
     link = require_link(db, rid, actor, manage=True, lock=True)
-    client = remote_for(db, link)
+    client = remote_for(db, link, actor=actor)
     if check_branch(data.head) == check_branch(data.base):
         raise HTTPException(422, "源分支和目标分支不能相同")
     remote = client.call(repo_path(link.full_name) + "/pulls", data=data.model_dump(), timeout=30)
     pr = _snapshot(db, link, client, remote, trigger=True)
-    record(db, link.project_id, rid, actor, "pull.create", number=pr.number)
+    record(db, link.project_id, rid, actor, "pull.create", git_username=client.username, number=pr.number)
     db.commit()
     return describe(db, pr, link)
 
@@ -218,25 +223,38 @@ def sync_pulls(db, rid, actor, page):
     return {"count": count}
 
 
-def _review_ids(db, pr):
-    # Keep the full ordered snapshot for checkout, CI and release tracing.
-    merged = {cid for cid, in db.query(DevopsCommit.id).filter(
-        DevopsCommit.id.in_(pr.commit_ids), DevopsCommit.is_merge_only.is_(True))}
-    return [cid for cid in pr.commit_ids if cid not in merged]
+def commit_checks(db, pr):
+    commits = {c.id: c for c in db.query(DevopsCommit.id, DevopsCommit.commit_sha, DevopsCommit.title,
+                                         DevopsCommit.is_merge_only, DevopsCommit.deleted)
+               .filter(DevopsCommit.repository_id == pr.repository_id, DevopsCommit.id.in_(pr.commit_ids))}
+    reviews = reviews_for_commits(db, pr.commit_ids)
+    refs = {cid: [] for cid in pr.commit_ids}
+    for ref in db.query(DevopsCommitLink).filter(DevopsCommitLink.commit_id.in_(pr.commit_ids)):
+        review = reviews.get(ref.commit_id, {}).get((ref.object_type, ref.object_id))
+        refs[ref.commit_id].append({"object_type": ref.object_type, "object_id": ref.object_id,
+                                    "status": review.status if review else "unsubmitted"})
+    result = []
+    for cid in pr.commit_ids:
+        commit = commits.get(cid)
+        skipped = bool(commit and commit.is_merge_only)
+        items = refs[cid] if commit and not commit.deleted and not skipped else []
+        states = {item["status"] for item in items}
+        status = ("skipped" if skipped else "unlinked" if not items else "rejected" if "rejected" in states
+                  else "approved" if states == {"approved"} else "unsubmitted" if "unsubmitted" in states else "open")
+        result.append({"id": cid, "sha": commit.commit_sha if commit else "",
+                       "title": commit.title if commit else "提交不可用", "links": items, "status": status})
+    return result
 
 
-def evaluate(db, pr):
-    pipeline = pipeline_for(db, pr.repository_id)
+def evaluate(db, pr, link=None):
+    link = link or db.query(RepositoryLink).filter_by(repository_id=pr.repository_id).one()
+    policy = repository_service.merge_policy(link)
+    pipeline = pipeline_for(db, pr.repository_id, pr.target_branch)
     head_id = pr.commit_ids[-1]
-    review_ids = _review_ids(db, pr)
-    reviews = reviews_for_commits(db, review_ids)
-    states = []
-    for ref in pr.links:
-        key = (ref["object_type"], ref["object_id"])
-        for commit_id in review_ids:
-            review = reviews.get(commit_id, {}).get(key)
-            states.append(review.status if review and review.id > pr.review_floor else "unsubmitted")
-    approved = bool(states) and all(status == "approved" for status in states)
+    details = commit_checks(db, pr)
+    states = [row["status"] for row in details if row["status"] != "skipped"]
+    linked = len(states) - states.count("unlinked")
+    approved = states.count("approved") == len(states)
     run = db.get(JenkinsRun, pr.verify_run_id) if pr.verify_run_id else None
     status = run.status if run else "not_built"
     build = None
@@ -246,11 +264,17 @@ def evaluate(db, pr):
     passed = bool(configured and run and run.job_id == pipeline.verify_job_id and run.status == "success"
                   and build and build.commit_id == head_id and build.commit_sha == pr.head_sha and build.status == "success"
                   and not (build.raw_payload or {}).get("test_failed"))
-    ready = approved and passed and pr.mergeable and pr.state == "open"
-    state = "success" if ready else "pending"
-    if not ready and ("rejected" in states or status in {"error", "aborted", "failure", "unstable", "success"} and not passed):
-        state = "failure"
+    ready = (pr.state == "open" and pr.mergeable
+             and (not link.require_work_item or linked == len(states))
+             and (not link.require_code_review or approved)
+             and (not link.require_build or passed))
+    failed = (not pr.mergeable or pr.state != "open" or (link.require_code_review and "rejected" in states)
+              or (link.require_build and status in {"error", "aborted", "failure", "unstable", "success"} and not passed))
+    checking = status in {"pending", "dispatching", "queued", "running"}
+    state = "success" if ready else "failure" if failed else "checking" if checking else "pending"
     return {"review_passed": approved, "build_passed": passed, "ready": ready, "state": state,
+            "policy": policy, "commits": details, "total": len(states), "linked": linked,
+            "approved": states.count("approved"),
             "build_status": status, "configured": configured, "reviews": states,
             "build_id": build.id if build else None, "run_error": run.last_error if run else None}
 
@@ -263,7 +287,7 @@ def describe(db, pr, link):
             "url": f"{repo.repository_url}/pulls/{pr.number}", "mergeable": pr.mergeable,
             "head_branch": pr.head_branch, "target_branch": pr.target_branch, "commit_ids": pr.commit_ids,
             "package_status": package.status if package else None, "package_error": package.last_error if package else None,
-            "links": pr.links, "gate": evaluate(db, pr), "synced_at": pr.synced_at, "last_error": pr.last_error}
+            "links": repository_service.pull_links(db, pr.commit_ids), "gate": evaluate(db, pr, link), "synced_at": pr.synced_at, "last_error": pr.last_error}
 
 
 def list_pulls(db, actor, rid=None):
@@ -273,6 +297,16 @@ def list_pulls(db, actor, rid=None):
     if rid is not None:
         query = query.filter(ChangeRequest.repository_id == rid)
     return [describe(db, pr, link) for pr, link in query.order_by(ChangeRequest.synced_at.desc()).limit(100)]
+
+
+def pull_diff(db, actor, pid):
+    row = db.get(ChangeRequest, pid)
+    if not row:
+        raise HTTPException(404, "合并请求不存在")
+    link = require_link(db, row.repository_id, actor)
+    client = remote_for(db, link)
+    path = f"{repo_path(link.full_name)}/pulls/{row.number}.diff"
+    return {"diff_text": client.call(path, raw=True, timeout=12)}
 
 
 def act(db, actor, pid, sha, action):
@@ -289,16 +323,30 @@ def act(db, actor, pid, sha, action):
     current = client.call(f"{repo_path(link.full_name)}/pulls/{row.number}")
     if current.get("state") != "open" or _check_source(link, current) != (sha, row.head_branch, row.target_branch):
         raise HTTPException(409, "远端合并请求已更新，请先同步")
+    if action == "merge":
+        gate = evaluate(db, row, link)
+        if not gate["ready"]:
+            raise HTTPException(409, "合并检查尚未通过，请先完成所有启用的检查")
+        remote = client
+        path = repo_path(link.full_name)
+        remote.call(f"{path}/pulls/{row.number}/merge", data={"Do": "merge"}, method="POST", timeout=30)
+        merged = remote.call(f"{path}/pulls/{row.number}")
+        row = _snapshot(db, link, remote, merged, trigger=True)
+        record(db, link.project_id, row.repository_id, actor, "pull.merge", number=row.number, sha=row.merge_sha)
+        db.commit()
+        return describe(db, row, link)
     if action == "submit":
-        if not row.links:
-            raise HTTPException(409, "请在 Gitea 合并请求标题中添加同项目的工作项编号后同步")
-        ids = _review_ids(db, row)
-        if not ids:
-            raise HTTPException(409, "此合并请求没有需要评审的代码提交")
-        for ref in row.links:
-            repository_service.submit_commits(db, actor, ref["object_type"], ref["object_id"], ids)
+        pending = {}
+        for commit in commit_checks(db, row):
+            for ref in commit["links"]:
+                if ref["status"] in {"unsubmitted", "rejected"}:
+                    pending.setdefault((ref["object_type"], ref["object_id"]), []).append(commit["id"])
+        if not pending:
+            raise HTTPException(409, "没有待提审的关联提交，请在提交记录中检查工作项关联")
+        for (kind, item_id), ids in pending.items():
+            repository_service.submit_commits(db, actor, kind, item_id, ids)
     else:
-        pipeline = pipeline_for(db, row.repository_id)
+        pipeline = pipeline_for(db, row.repository_id, row.target_branch)
         if not pipeline or not pipeline.enabled or not pipeline.verify_job_id or pipeline.target_branch != row.target_branch:
             raise HTTPException(409, "请先配置此目标分支的验证流水线")
         _enqueue(db, row, pipeline, db.get(DevopsCommit, row.commit_ids[-1]), "verify", retry=True)
@@ -308,7 +356,7 @@ def act(db, actor, pid, sha, action):
 
 
 def retry_package(db, actor, link, row, sha):
-    pipeline = pipeline_for(db, row.repository_id)
+    pipeline = pipeline_for(db, row.repository_id, row.target_branch)
     previous = db.get(JenkinsRun, row.package_run_id) if row.package_run_id else None
     if (row.state != "merged" or row.merge_sha != sha or not pipeline or not pipeline.enabled
             or not pipeline.package_job_id or pipeline.target_branch != row.target_branch
@@ -341,7 +389,7 @@ def publish_gates():
                 continue
             try:
                 link = require_link(db, pr.repository_id, None)
-                result = evaluate(db, pr)
+                result = evaluate(db, pr, link)
                 key = pr.head_sha + "/" + result["state"]
                 if pr.published == key:
                     continue

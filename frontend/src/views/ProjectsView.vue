@@ -38,7 +38,7 @@
         <el-table-column prop="actual_start_date" label="实际开始" width="130" />
         <el-table-column prop="actual_end_date" label="实际结束" width="130" />
         <el-table-column label="状态" width="110">
-          <template #default="{ row }">{{ row.status_name || '-' }}</template>
+          <template #default="{ row }"><ProjectStatusTag :item="row" /></template>
         </el-table-column>
         <el-table-column label="分派规则方案" width="180" show-overflow-tooltip>
           <template #default="{ row }">{{ workflowSchemeLabel(row.assignee_rule_config_id) }}</template>
@@ -177,6 +177,7 @@ import {
 import { fetchUsers } from '../api/users'
 import { fetchWorkflowTransitionsBatch } from '../api/workflowRuntime'
 import WorkflowActionButtons from '../components/WorkflowActionButtons.vue'
+import ProjectStatusTag from '../components/ProjectStatusTag.vue'
 import { showActionError } from '../utils/actionFeedback'
 import { actionErrorMessage, canManageProject, currentUserFromStorage } from '../utils/permissions'
 import { labelById, userLabel } from '../utils/referenceLabels'

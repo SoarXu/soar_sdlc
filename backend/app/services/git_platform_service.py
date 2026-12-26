@@ -9,7 +9,7 @@ from fastapi import HTTPException, status
 from sqlalchemy.orm import Session
 
 from app.core.security import SecretConfigurationError, decrypt_secret, encrypt_secret
-from app.models.devops import DevopsGitPlatformConnection
+from app.models.devops import DevopsGitPlatformConnection, GitAccount, GitOAuthConfig, GitOAuthState
 from app.views.devops_view import DevopsGitPlatformConnectionCreate
 
 
@@ -90,6 +90,9 @@ def update_connection(db: Session, connection_id: int, payload) -> dict:
             _check_unbound(db, connection_id)
             connection.base_url = base_url
             verification_invalidated = True
+    if verification_invalidated:
+        clear_bindings(db, connection_id)
+        connection.access_token_encrypted = None
     if "enabled" in changes and changes["enabled"] is not None:
         connection.enabled = changes["enabled"]
     token = changes.get("access_token")
@@ -103,15 +106,22 @@ def update_connection(db: Session, connection_id: int, payload) -> dict:
     return _connection_to_dict(connection)
 
 
+def clear_bindings(db, connection_id):
+    db.query(GitOAuthState).filter_by(connection_id=connection_id).delete()
+    db.query(GitOAuthConfig).filter_by(id=connection_id).delete()
+    db.query(GitAccount).filter_by(connection_id=connection_id).delete()
+
+
 def delete_connection(db: Session, connection_id: int) -> None:
     connection = _get_connection(db, connection_id)
     _check_unbound(db, connection_id)
+    clear_bindings(db, connection_id)
     connection.deleted = 1
     connection.delete_time = datetime.now(timezone.utc).replace(tzinfo=None)
     db.commit()
 
 
-def _fetch_authenticated_username(connection: DevopsGitPlatformConnection) -> str:
+def _fetch_authenticated_username(connection: DevopsGitPlatformConnection, *, opener=None) -> str:
     try:
         token = decrypt_secret(connection.access_token_encrypted or "")
     except (InvalidToken, SecretConfigurationError):
@@ -119,7 +129,7 @@ def _fetch_authenticated_username(connection: DevopsGitPlatformConnection) -> st
     profile_path, headers, username_field = _provider_request_details(connection.provider, token)
     request = Request(f"{connection.base_url.rstrip('/')}{profile_path}", headers=headers)
     try:
-        with urlopen(request, timeout=10) as response:
+        with (opener or urlopen)(request, timeout=10) as response:
             payload = json.loads(response.read().decode("utf-8"))
     except HTTPError as error:
         raise GitPlatformConnectionError(f"Authentication failed (HTTP {error.code})") from error
@@ -128,7 +138,7 @@ def _fetch_authenticated_username(connection: DevopsGitPlatformConnection) -> st
     except (OSError, ValueError, json.JSONDecodeError):
         raise GitPlatformConnectionError("Git platform returned an invalid response") from None
 
-    username = payload.get(username_field)
+    username = payload.get(username_field) if isinstance(payload, dict) else None
     if not username:
         raise GitPlatformConnectionError("Git platform response did not include an account name")
     return str(username)

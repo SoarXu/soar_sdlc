@@ -19,6 +19,9 @@ class RepositoryLink(Base):
     full_name: Mapped[str] = mapped_column(String(150))
     secret_encrypted: Mapped[str] = mapped_column(Text)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    require_work_item: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("1"))
+    require_code_review: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("1"))
+    require_build: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("1"))
     hook_id: Mapped[int | None] = mapped_column(BigInteger)
     callback_base_url: Mapped[str | None] = mapped_column(String(600))
     last_event_at: Mapped[datetime | None] = mapped_column(DateTime)
@@ -56,12 +59,15 @@ class DeliveryAction(Base):
 
 class RepositoryPipeline(Base):
     __tablename__ = "devops_repository_pipelines"
+    __table_args__ = (UniqueConstraint("repository_id", "target_branch", name="uk_repository_pipeline_branch"),)
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
-    repository_id: Mapped[int] = mapped_column(BigInteger, unique=True)
+    repository_id: Mapped[int] = mapped_column(BigInteger)
     target_branch: Mapped[str] = mapped_column(String(255))
     verify_job_id: Mapped[int | None] = mapped_column(BigInteger)
     package_job_id: Mapped[int | None] = mapped_column(BigInteger)
+    cd_job_id: Mapped[int | None] = mapped_column(BigInteger)
+    auto_deploy_test: Mapped[bool] = mapped_column(Boolean, default=False)
     publish_status: Mapped[bool] = mapped_column(Boolean, default=False)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
 

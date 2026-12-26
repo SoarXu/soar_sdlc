@@ -48,12 +48,12 @@ function navigate(tab) {
   align-items: center;
   margin: 14px 0 18px;
 }
-.devops-header h1 { margin: 0; line-height: 1.25; font-size: 26px; color: #1e3248; }
+.devops-header h1 { margin: 0; line-height: 1.25; font-size: 26px; color: var(--el-text-color-primary); }
 .devops-header nav {
   display: inline-flex;
   gap: 3px;
   padding: 3px;
-  background: #e2e8f0;
+  background: #e5ecf5;
   border-radius: 7px;
 }
 .devops-header a {
@@ -64,14 +64,14 @@ function navigate(tab) {
   min-width: 94px;
   padding: 8px 14px;
   box-sizing: border-box;
-  color: #3b536e;
+  color: var(--el-text-color-regular);
   border-radius: 5px;
   font-size: 14px;
   font-weight: 600;
   text-decoration: none;
 }
-.devops-header a:hover { background: #eff5fc; }
-.devops-header a.selected { background: white; color: #1267bc; box-shadow: 0 1px 3px #425b7d26; }
+.devops-header a:hover { background: #f4f8fe; color: var(--app-blue-hover); }
+.devops-header a.selected { background: white; color: var(--el-color-primary); box-shadow: 0 1px 3px #425b7d26; }
 .devops-page :deep(.el-tabs__item) { font-size: 14px; }
 .devops-page :deep(.el-table) { border-radius: 5px; }
 </style>

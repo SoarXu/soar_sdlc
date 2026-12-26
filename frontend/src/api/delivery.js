@@ -3,10 +3,12 @@ import { http } from './http'
 const repository = id => `/devops/repository-links/${id}`
 export const fetchBranches = (id, page) => http.get(repository(id) + '/branches', { params: { page }, timeout: 15000 })
 export const createBranch = (id, data) => http.post(repository(id) + '/branches', data, { timeout: 60000 })
+export const fetchPullDiff = id => http.get(`/devops/pulls/${id}/diff`, { timeout: 20000 })
 export const fetchPulls = id => http.get('/devops/pulls', { params: { repository_id: id } })
 export const syncPulls = (id, page) => http.post(repository(id) + '/pulls/sync', null, { params: { page }, timeout: 120000 })
 export const createPull = (id, data) => http.post(repository(id) + '/pulls', data, { timeout: 90000 })
 export const pullAction = (id, action, head_sha) => http.post(`/devops/pulls/${id}/${action}`, { head_sha }, { timeout: 15000 })
+export const setMergePolicy = (id, data) => http.put(repository(id) + '/merge-policy', data)
 export const fetchPipelines = () => http.get('/devops/pipelines')
 export const setPipeline = (id, data) => http.put(repository(id) + '/pipeline', data, { timeout: 20000 })
 

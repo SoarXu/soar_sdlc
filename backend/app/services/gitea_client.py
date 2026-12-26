@@ -57,16 +57,19 @@ def repo_path(name):
 
 
 class GiteaClient:
-    def __init__(self, connection):
+    def __init__(self, connection, *, account=None, bearer=None):
         if not connection or connection.deleted or connection.provider != "gitea" or not connection.enabled \
                 or connection.connection_status != "connected":
             raise HTTPException(409, "请先启用并验证 Gitea 连接")
         self.base = validated_root(connection.base_url) + "/api/v1"
         try:
-            token = decrypt_secret(connection.access_token_encrypted or "")
+            self.username = account.username if account else connection.authenticated_username
+            if account and not bearer:
+                raise HTTPException(403, "请重新授权 Git 账号")
+            token = bearer or decrypt_secret(connection.access_token_encrypted or "")
         except (InvalidToken, SecretConfigurationError):
             raise HTTPException(409, "无法读取 Gitea 凭证，请检查平台连接") from None
-        self.headers = {"Authorization": "token " + token, "Content-Type": "application/json"}
+        self.headers = {"Authorization": ("Bearer " if bearer else "token ") + token, "Content-Type": "application/json"}
         self.opener = build_opener(ProxyHandler({}), _NoRedirect())
 
     def call(self, path, *, params=None, data=None, raw=False, method=None, timeout=5):
@@ -93,6 +96,8 @@ class GiteaClient:
                 raise HTTPException(403, f"Gitea 认证失败或权限不足（HTTP {exc.code}），请检查令牌及仓库权限") from None
             if exc.code == 409 and path.endswith("/branches") and request.get_method() == "POST":
                 raise HTTPException(409, "Gitea 分支已存在，请刷新列表或更换名称") from None
+            if exc.code == 409 and path.endswith("/repos") and request.get_method() == "POST":
+                raise HTTPException(409, "仓库已存在，请更换名称或选择导入已有仓库") from None
             if exc.code == 422:
                 raise HTTPException(422, "Gitea 拒绝了请求，请检查提交的参数") from None
             raise HTTPException(502, f"Gitea 请求失败（HTTP {exc.code}），请检查连接和令牌权限") from None
@@ -137,6 +142,18 @@ class GiteaClient:
                 pass
             reason = "请求超时" if exc.status_code == 504 else "响应异常"
             raise HTTPException(exc.status_code, f"Gitea {reason}，未能确认分支是否创建，请先刷新分支列表") from None
+
+    def create_repository(self, options):
+        path = f"/orgs/{quote(options.organization, safe='')}/repos" if options.organization else "/user/repos"
+        result = self.call(path, data={"name": options.name, "description": options.description,
+                                      "private": options.private, "auto_init": True}, timeout=15)
+        if not isinstance(result, dict) or not isinstance(result.get("full_name"), str):
+            raise HTTPException(502, "建仓响应异常，请先核对远端仓库再尝试导入")
+        remote = self.summary(result)
+        owner, name = remote["full_name"].split("/")
+        if name.lower() != options.name.lower() or (options.organization and owner.lower() != options.organization.lower()):
+            raise HTTPException(502, "建仓结果与请求不一致，请核对远端仓库")
+        return remote
 
     def repository(self, remote_id):
         data = self.call(f"/repositories/{remote_id}")

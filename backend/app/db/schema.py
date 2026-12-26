@@ -498,6 +498,9 @@ def _ensure_status_operation_action_capacity(engine: Engine) -> None:
 
 def ensure_runtime_schema(engine: Engine) -> None:
     _validate_final_workflow_schema(engine)
+    for flag in ("require_work_item", "require_code_review", "require_build"):
+        _ensure_column(engine, "devops_repository_links", flag,
+                       f"ALTER TABLE devops_repository_links ADD COLUMN {flag} BOOLEAN NOT NULL DEFAULT 1")
     _ensure_column(engine, "devops_commits", "is_merge_only",
                    "ALTER TABLE devops_commits ADD COLUMN is_merge_only BOOLEAN NOT NULL DEFAULT 0")
     for name, kind in (("committer_name", "VARCHAR(150)"), ("parent_shas", "JSON"), ("merge_info", "JSON")):

@@ -11,7 +11,7 @@ test('repository onboarding and review submission have separate entry points', a
   assert.match(source, /提交评审/)
   assert.match(source, /重新获取 Diff/)
   const onboarding = await read('../components/devops/RepositoryAccess.vue')
-  for (const label of ['从 Gitea 导入', '关联项目', 'Webhook', '同步提交']) assert.ok(onboarding.includes(label))
+  for (const label of ['导入已有仓库', '关联项目', 'Webhook', '同步提交']) assert.ok(onboarding.includes(label))
   const api = await read('../api/devops.js')
   assert.match(api, /repository-links/)
   assert.match(api, /commit_ids/)
@@ -31,7 +31,16 @@ test('branch, PR and pipeline screens are reachable and use head-aware requests'
   assert.match(git, /name="pulls"/)
   const changes = await read('../components/devops/ChangesPanel.vue')
   assert.match(changes, /head_sha/)
-  assert.match(changes, /review_passed/)
+  assert.match(changes, /require_code_review', 'approved'/)
+  assert.match(changes, /require_work_item', 'linked'/)
+  assert.match(changes, /未启用/)
+  assert.match(changes, /details\.gate\.commits/)
+  assert.doesNotMatch(changes, /请在 PR 标题|act\(row,'submit'\)/)
+  const policy = await read('../components/devops/MergePolicyDialog.vue')
+  assert.match(policy, /setMergePolicy/)
+  assert.match(policy, /require_build/)
+  assert.match(policy, /提交检查<\/h3>[\s\S]*require_work_item[\s\S]*require_code_review[\s\S]*合并检查<\/h3>[\s\S]*合并请求必须通过 Jenkins 验证/)
+  assert.match(policy, /无需逐条验证提交/)
   assert.match(changes, /build_passed/)
   const jenkins = await read('../components/devops/JenkinsWorkspace.vue')
   assert.match(jenkins, /name="pipelines"/)
@@ -67,6 +76,9 @@ test('release controls respect approval identity, repository boundaries and envi
   assert.deepEqual(targetEnvironments(data, release), [test])
   assert.equal(releaseActions(data, release).includes('decision'), false)
   assert.ok(releaseActions({ ...data, user_id: 5 }, release).includes('decision'))
+  const qa = { ...data, user_id: 5, environments: [test, { ...env, repository_id: 2 }, { ...env, enabled: false }] }
+  assert.deepEqual(releaseActions(qa, { ...release, status: 'verified' }), ['evidence', 'deploy'])
+  assert.equal(releaseActions(qa, release).includes('decision'), false)
   assert.deepEqual(targetEnvironments(data, { ...release, status: 'released' }), [env])
   assert.deepEqual(releaseActions({ ...data, can_manage: false, can_test: false }, release), [])
   data.deployments.push({ release_id: 22, status: 'unknown' })
@@ -76,9 +88,6 @@ test('release controls respect approval identity, repository boundaries and envi
 
 test('onboarding omits blank secrets and makes remote installation explicit', async () => {
   const { linkPayload, generateWebhookSecret } = await import('../utils/repositoryWebhook.js')
-  const qa = { ...data, user_id: 5, environments: [test, { ...env, repository_id: 2 }, { ...env, enabled: false }] }
-  assert.deepEqual(releaseActions(qa, { ...release, status: 'verified' }), ['evidence', 'deploy'])
-  assert.equal(releaseActions(qa, release).includes('decision'), false)
   const form = { project_id: 12, connection_id: 2, remote_id: 9, repository_id: 7 }
   assert.deepEqual(linkPayload(form, '', true, 'https://sdlc.example/'), {
     ...form, install_hook: { base_url: 'https://sdlc.example/' }

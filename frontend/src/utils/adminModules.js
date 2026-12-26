@@ -21,6 +21,13 @@ export const adminModules = [
     path: '/exception-rules'
   },
   {
+    key: 'git-platforms',
+    title: 'Git 平台',
+    description: '配置 Git 服务地址与自动同步账号。',
+    navGroupPath: '/admin',
+    path: '/admin/git-platforms'
+  },
+  {
     key: 'ldap',
     title: 'LDAP 集成',
     description: '配置目录服务连接与用户属性映射。',

@@ -11,7 +11,7 @@
       </div>
       <el-space wrap>
         <router-link v-if="project.id" class="table-link" :to="{ name: 'devops', query: { module: 'delivery', tab: 'trace', projectId: project.id } }">交付追溯</router-link>
-        <el-tag size="large">{{ project.status_name || '-' }}</el-tag>
+        <ProjectStatusTag :item="project" size="large" />
       </el-space>
     </div>
 
@@ -103,7 +103,7 @@
           <el-table-column prop="end_date" label="结束日期" width="130" />
           <el-table-column prop="actual_start_date" label="实际开始" width="130" />
           <el-table-column prop="actual_end_date" label="实际结束" width="130" />
-          <el-table-column label="状态" width="120"><template #default="{ row }">{{ row.status_name || '-' }}</template></el-table-column>
+          <el-table-column label="状态" width="120"><template #default="{ row }"><ProjectStatusTag :item="row" /></template></el-table-column>
           <el-table-column label="操作" :width="projectIterationOperationWidth" fixed="right">
             <template #default="{ row }">
               <div class="table-actions">
@@ -734,6 +734,7 @@ import RequirementPriorityBadge from '../components/RequirementPriorityBadge.vue
 import RichTextPasteEditor from '../components/RichTextPasteEditor.vue'
 import { safeExecutionActualHtml, updateExecutionActual, displayedTestCaseSteps, safeExecutionCellHtml, testCaseAuthoringPayload, testCaseExecutionRows } from '../utils/testCaseRichText'
 import WorkflowActionButtons from '../components/WorkflowActionButtons.vue'
+import ProjectStatusTag from '../components/ProjectStatusTag.vue'
 import BatchAssignmentBar from '../components/BatchAssignmentBar.vue'
 import TestCaseImportDialog from '../components/TestCaseImportDialog.vue'
 import TestRunExecutionDialog from '../components/TestRunExecutionDialog.vue'

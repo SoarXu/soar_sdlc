@@ -30,7 +30,7 @@
         <el-table-column prop="actual_start_date" label="实际开始" width="130" />
         <el-table-column prop="actual_end_date" label="实际结束" width="130" />
         <el-table-column label="状态" width="120">
-          <template #default="{ row }">{{ row.status_name || '-' }}</template>
+          <template #default="{ row }"><ProjectStatusTag :item="row" /></template>
         </el-table-column>
         <el-table-column label="操作" width="210" fixed="right">
           <template #default="{ row }">
@@ -90,6 +90,7 @@ import { fetchProjects } from '../api/projects'
 import { fetchUsers } from '../api/users'
 import { fetchWorkflowTransitionsBatch } from '../api/workflowRuntime'
 import WorkflowActionButtons from '../components/WorkflowActionButtons.vue'
+import ProjectStatusTag from '../components/ProjectStatusTag.vue'
 import { labelById, userLabel } from '../utils/referenceLabels'
 import { usePagination } from '../utils/usePagination'
 

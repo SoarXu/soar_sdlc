@@ -104,8 +104,7 @@ import {
 import { fetchUsers } from '../api/users'
 import { fetchVersionInfo } from '../api/version'
 import { useAuthStore } from '../stores/auth'
-import { activeAdminMenuIndex } from '../utils/adminModules'
-import { saveWorkbenchQuery, workbenchMenuTarget } from '../utils/workbenchSidebarState'
+import { activeSidebarMenu, saveWorkbenchQuery, workbenchMenuTarget } from '../utils/workbenchSidebarState'
 import { releaseStatus } from '../utils/versionStatus'
 
 const route = useRoute()
@@ -120,11 +119,7 @@ const versionVisible = ref(false)
 const versionLoading = ref(false)
 const backendVersion = ref(null)
 const versionStatus = computed(() => releaseStatus(frontendVersion, backendVersion.value))
-const activeMenuIndex = computed(() => {
-  if (route.path === '/' || route.path === '/dashboard') return workbenchTarget.value
-  if (route.name === 'test-run-detail') return '/tests'
-  return activeAdminMenuIndex(route.path) || route.path
-})
+const activeMenuIndex = computed(() => activeSidebarMenu(route, workbenchTarget.value))
 
 watch(
   () => [route.path, route.query],

@@ -34,8 +34,8 @@
             </el-table-column>
             <el-table-column label="连接状态" min-width="144">
               <template #default="{ row }">
-                <el-tag :type="row.enabled ? statusType(row.connection_status) : 'info'">
-                  {{ row.enabled ? statusLabel(row.connection_status) : '已停用' }}
+                <el-tag :type="row.enabled ? tagType(row.connection_status) : 'info'">
+                  {{ row.enabled ? connectionStatusLabel(row.connection_status) : '已停用' }}
                 </el-tag>
                 <span v-if="row.last_error" class="subtext problem">{{ row.last_error }}</span>
                 <span v-else class="subtext">{{ formatDate(row.last_verified_at) || '尚未验证' }}</span>
@@ -83,7 +83,7 @@
           <el-table-column label="最近运行" min-width="140">
             <template #default="{ row }">
               <template v-if="row.last_run">
-                <el-tag :type="statusType(row.last_run.status)">{{ statusLabel(row.last_run.status, true) }}</el-tag>
+                <el-tag :type="tagType(row.last_run.status)">{{ buildStatusLabel(row.last_run.status) }}</el-tag>
                 <span v-if="row.last_run.build_number"> #{{ row.last_run.build_number }}</span>
                 <span v-else-if="row.last_run.queue_id"> 队列 #{{ row.last_run.queue_id }}</span>
               </template>
@@ -118,6 +118,9 @@
       <el-tab-pane label="构建记录" name="builds">
         <div class="project-tab-toolbar">
           <div class="build-filters">
+            <el-select v-model="pipelineFilter" clearable filterable placeholder="全部流水线" aria-label="筛选流水线" style="width: 260px">
+              <el-option v-for="item in pipelineOptions" :key="item.key" :value="item.key" :label="item.label" />
+            </el-select>
             <el-select v-model="jobFilter" clearable filterable placeholder="全部 Job" aria-label="筛选 Job" style="width: 240px">
               <el-option v-for="item in jobs" :key="item.id" :value="item.id" :label="[item.connection_name, item.job_name].filter(Boolean).join(' / ')" />
             </el-select>
@@ -127,7 +130,7 @@
           </div>
           <el-button :icon="Refresh" :loading="loading" @click="loadData()">刷新记录</el-button>
         </div>
-        <el-table :data="builds" stripe row-key="id" :empty-text="commitFilter ? '该提交暂无匹配的构建记录' : '暂无构建记录，已启用的 Job 将自动同步'">
+        <el-table :data="filteredBuilds" stripe row-key="id" :empty-text="commitFilter ? '该提交暂无匹配的构建记录' : '暂无匹配的构建记录'">
           <el-table-column label="Job / 构建号" min-width="150" show-overflow-tooltip>
             <template #default="{ row }">
               <a v-if="safeUrl(row.build_url)" :href="row.build_url" target="_blank" rel="noopener noreferrer">{{ row.job_name }} #{{ row.build_number }}</a>
@@ -137,7 +140,7 @@
           </el-table-column>
           <el-table-column label="状态 / 耗时" width="112">
             <template #default="{ row }">
-              <el-tag :type="statusType(row.status)">{{ statusLabel(row.status, true) }}</el-tag>
+              <el-tag :type="tagType(row.status)">{{ buildStatusLabel(row.status) }}</el-tag>
               <span class="subtext">{{ row.duration_seconds == null ? '—' : row.duration_seconds + ' 秒' }}</span>
             </template>
           </el-table-column>
@@ -147,7 +150,7 @@
                 <code>{{ row.commit_sha?.slice(0, 8) }}</code>
               </router-link>
               <code v-else>{{ row.commit_sha?.slice(0, 8) || '—' }}</code>
-              <span class="subtext">{{ row.branch_name || '—' }}</span>
+              <span v-if="row.branch_name && row.branch_name !== 'detached'" class="subtext">{{ row.branch_name }}</span>
             </template>
           </el-table-column>
           <el-table-column label="时间 / 触发人" min-width="148">
@@ -191,6 +194,8 @@ import {
 } from '../../api/devops'
 import { fetchProjects } from '../../api/projects'
 import { showActionError } from '../../utils/actionFeedback'
+import { buildStatusLabel, tagType } from '../../utils/delivery'
+import { fetchPipelines } from '../../api/delivery'
 import JenkinsConnectionDialog from './JenkinsConnectionDialog.vue'
 import JenkinsJobDialog from './JenkinsJobDialog.vue'
 import PipelinePanel from './PipelinePanel.vue'
@@ -214,6 +219,8 @@ const selectedJob = ref(null)
 const chosenConnectionId = ref(null)
 const jobVisible = ref(false)
 const jobFilter = ref(null)
+const pipelineFilter = ref(null)
+const pipelineConfigs = ref([])
 const route = useRoute()
 const commitFilter = computed(() => {
   const id = Number(route.query.commitId)
@@ -223,19 +230,25 @@ const isVerified = item => item.enabled && item.connection_status === 'connected
 const verified = computed(() => connections.value.filter(isVerified))
 const canRun = job => job.enabled && verified.value.some(item => item.id === job.connection_id)
 const projectName = id => projects.value.find(item => item.id === id)?.name || (id ? '项目 #' + id : '—')
+const pipelineOptions = computed(() => pipelineConfigs.value.map(item => {
+  const repo = repositories.value.find(row => row.id === item.repository_id)
+  const jobsForPipeline = [item.verify_job_id, item.package_job_id, item.cd_job_id].filter(Boolean)
+  return { key: item.repository_id + ':' + item.target_branch, label: (repo?.name || '仓库 #' + item.repository_id) + ' / ' + item.target_branch,
+    jobIds: jobsForPipeline }
+}))
+const filteredBuilds = computed(() => {
+  if (!pipelineFilter.value) return builds.value
+  const selected = pipelineOptions.value.find(item => item.key === pipelineFilter.value)
+  if (!selected) return builds.value
+  return builds.value.filter(item => selected.jobIds.includes(item.job_id))
+})
 const repoName = id => repositories.value.find(item => item.id === id)?.name || '—'
 const safeUrl = value => /^https?:\/\//i.test(value || '')
 const formatDate = value => value ? value.slice(0, 16).replace('T', ' ') : ''
 const modeNames = { manual: '仅手动', push: 'Git 推送', approved: '评审通过' }
-function statusLabel(value, run = false) {
-  const states = { pending: run ? '待触发' : '待验证', connected: '已连接', failed: run ? '失败' : '连接失败',
-    queued: '排队中', dispatching: '发送中', running: '构建中', success: '成功', failure: '失败',
-    aborted: '已中止', unstable: '不稳定', error: '触发异常', unknown: '待核对', not_built: '未构建' }
+function connectionStatusLabel(value) {
+  const states = { pending: '待验证', connected: '已连接', failed: '连接失败' }
   return states[value?.toLowerCase()] || value || '—'
-}
-function statusType(value) {
-  return { connected: 'success', success: 'success', failed: 'danger', failure: 'danger', error: 'danger',
-    unstable: 'warning', unknown: 'warning', running: 'primary', queued: 'warning' }[value?.toLowerCase()] || 'info'
 }
 
 let generation = 0
@@ -244,17 +257,18 @@ async function loadData(background = false) {
   const current = ++generation
   if (!background) loading.value = true
   try {
-    const [instances, linked, history, projectList, repoList, repoScope] = await Promise.all([
+    const [instances, linked, history, projectList, repoList, repoScope, pipelineList] = await Promise.all([
       fetchJenkinsConnections(), fetchJenkinsJobs(),
       fetchJenkinsBuilds({ job_id: jobFilter.value || undefined, commit_id: commitFilter.value }),
       background ? null : fetchProjects(), background ? null : fetchDevopsRepositories(),
-      background ? null : repositoryLinks()
+      background ? null : repositoryLinks(), fetchPipelines()
     ])
     if (generation !== current) return
     canManage.value = instances.data.can_manage
     connections.value = instances.data.items
     jobs.value = linked.data
     builds.value = history.data
+    pipelineConfigs.value = pipelineList.data
     if (projectList) projects.value = projectList.data
     if (repoList) repositories.value = repoList.data.map(repo => ({
       ...repo, link: repoScope.data.find(binding => binding.repository_id === repo.id)

@@ -66,7 +66,9 @@
           </el-table-column>
           <el-table-column label="状态" min-width="106">
             <template #default="{row}">
-              <el-tag v-if="row.pending_deployment_id" type="warning">{{ runStates[run(row.pending_deployment_id)?.status] || '处理中' }}</el-tag>
+            <el-tag v-if="row.pending_deployment_id" :type="tagType(run(row.pending_deployment_id)?.status)">
+              {{ runStates[run(row.pending_deployment_id)?.status] || '处理中' }}
+            </el-tag>
               <el-tag v-else :type="row.enabled ? 'success' : 'info'">{{ row.enabled ? '可用' : '已停用' }}</el-tag>
             </template>
           </el-table-column>
@@ -97,7 +99,7 @@ import { fetchProjects } from '../../api/projects'
 import { repositoryLinks } from '../../api/devops'
 import { fetchDelivery, toggleEnvironment } from '../../api/delivery'
 import { showActionError } from '../../utils/actionFeedback'
-import { kinds, dateTime, pending, runStates } from '../../utils/delivery'
+import { kinds, dateTime, pending, runStates, tagType } from '../../utils/delivery'
 import DeliveryTrace from './DeliveryTrace.vue'
 import ReleaseTable from './ReleaseTable.vue'
 import DeliveryHistory from './DeliveryHistory.vue'

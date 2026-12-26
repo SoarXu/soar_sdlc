@@ -4,6 +4,8 @@
       <el-button @click="goBack">返回</el-button>
       <el-tag effect="plain">#{{ testCase.id }}</el-tag>
       <h1>{{ testCase.title || '测试用例详情' }}</h1>
+      <AgentExecution v-if="agentEnabled && !editing && testCase.can_manage && testCase.project_id && testCase.id === testCaseId"
+                      :key="testCase.id" :project-id="testCase.project_id" :item="testCase" @confirmed="loadData" />
       <router-link v-if="testCase.project_id" class="detail-link" :to="`/projects/${testCase.project_id}?tab=tests`">进入项目</router-link>
       <el-button v-if="!editing && !loading && testCase.id === testCaseId && canCreateCaseBug" type="primary" @click="caseBugDialog.open(testCase)">提 Bug</el-button>
       <el-button v-if="!editing" type="primary" @click="startEdit">编辑</el-button>
@@ -111,6 +113,9 @@
 </template>
 
 <script setup>
+import { defineAsyncComponent } from 'vue'
+const agentEnabled = import.meta.env.VITE_TEST_AGENT === '1'
+const AgentExecution = defineAsyncComponent(() => import('../components/AgentExecution.vue'))
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'

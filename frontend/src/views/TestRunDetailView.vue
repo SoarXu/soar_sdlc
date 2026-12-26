@@ -4,6 +4,8 @@
       <el-button @click="goBack">返回</el-button>
       <el-tag v-if="testRun" effect="plain">#{{ testRun.id }}</el-tag>
       <h1>{{ testRun?.name || '测试单详情' }}</h1>
+      <AgentExecution v-if="agentEnabled && testRun?.can_manage && !loading" :key="testRun.id"
+                      :project-id="testRun.project_id" :run="testRun" @confirmed="loadData" />
       <router-link v-if="testRun" class="detail-link" :to="{ name: 'project-detail', params: { id: testRun.project_id }, query: { tab: 'tests', test_tab: 'runs' } }">进入项目</router-link>
       <TestRunLifecycleActions v-if="testRun?.can_manage && !loading && !errorMessage" :run="testRun" :link="false" @changed="loadData" @execute="runExecutionDialog.open($event)" />
     </div>
@@ -76,6 +78,9 @@
 </template>
 
 <script setup>
+import { defineAsyncComponent } from 'vue'
+const agentEnabled = import.meta.env.VITE_TEST_AGENT === '1'
+const AgentExecution = defineAsyncComponent(() => import('../components/AgentExecution.vue'))
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { fetchTestRun } from '../api/testRuns'

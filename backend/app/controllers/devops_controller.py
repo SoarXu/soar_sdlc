@@ -247,8 +247,10 @@ def ingest_commit(
     response_model=list[DevopsCommitRead],
     response_model_exclude={"__all__": {"reviewer_id", "review_time", "review_remark"}},
 )
-def gitlab_webhook(payload: dict[str, Any], db: Session = Depends(get_db), x_gitlab_token: str | None = Header(None)):
-    return devops_service.ingest_gitlab_webhook(db, payload, webhook_token=x_gitlab_token)
+def gitlab_webhook(payload: dict[str, Any], db: Session = Depends(get_db), x_gitlab_token: str | None = Header(None),
+                   actor=Depends(get_optional_current_user)):
+    return devops_service.ingest_gitlab_webhook(db, payload, webhook_token=x_gitlab_token,
+                                               admin=bool(actor and actor.is_system_admin))
 
 
 async def _webhook_body(request: Request) -> bytes:

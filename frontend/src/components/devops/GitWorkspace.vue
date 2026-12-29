@@ -380,10 +380,10 @@ async function completeAuthorization() {
   sessionStorage.removeItem(key)
   await router.replace({ path: '/devops', query: { module: 'git', tab: 'platforms' } })
   if (!id) return ElMessage.error('授权请求已失效，请重新授权')
-  if (error || typeof code !== 'string') return ElMessage.warning('未完成 Gitea 授权，原绑定保持不变')
+  if (error || typeof code !== 'string') return ElMessage.warning('未完成 Git 授权，原绑定保持不变')
   try {
     const { data } = await finishGitOAuth(id, { code, state })
-    ElMessage.success('已绑定 Gitea 账号 ' + data.username)
+    ElMessage.success('已绑定 Git 账号 ' + data.username)
   } catch (e) { showActionError(e, '授权失败，请重新授权') }
 }
 

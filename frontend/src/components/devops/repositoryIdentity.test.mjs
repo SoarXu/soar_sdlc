@@ -2,6 +2,12 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { repositoryIdentity } from './repositoryIdentity.js'
 
+test('GitLab subgroups all belong in the owner column while the project slug stays separate', () => {
+  const row = { full_name: 'factory/qa/archive' }
+  assert.deepEqual(repositoryIdentity(row), { name: 'archive', owner: 'factory/qa' })
+  assert.deepEqual(repositoryIdentity({ name: '档案', link: row }), { name: '档案', owner: 'factory/qa' })
+})
+
 test('linked repositories display the name and owner separately without changing the address or ID', () => {
   const row = Object.freeze({
     id: 127, name: 'Xiang.Xu/QMS', repository_url: 'http://localhost:3002/Xiang.Xu/QMS',

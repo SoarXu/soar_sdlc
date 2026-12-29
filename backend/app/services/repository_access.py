@@ -5,7 +5,7 @@ from sqlalchemy import or_
 from app.models.devops import DevopsGitPlatformConnection, DevopsRepository
 from app.models.devops_integration import DeliveryAction, RepositoryLink
 from app.models.project import Project
-from app.services.gitea_client import GiteaClient
+from app.services.git_client import platform_client
 from app.services.git_account_service import personal_client
 from app.services.project_permission_service import (
     ensure_project_manage_permission, ensure_project_view_permission, visible_project_ids,
@@ -53,7 +53,9 @@ def require_link(db, rid, actor, *, manage=False, active=True, lock=False):
 
 def remote_for(db, link, *, verify=True, actor=None):
     client = (personal_client(db, actor, link.connection_id) if actor is not None
-              else GiteaClient(db.get(DevopsGitPlatformConnection, link.connection_id)))
+              else platform_client(db.get(DevopsGitPlatformConnection, link.connection_id)))
+    if client.provider != db.get(DevopsRepository, link.repository_id).provider:
+        raise HTTPException(409, "仓库与 Git 平台类型不一致")
     if verify:
         remote = client.repository(link.remote_id)
         if remote["full_name"] != link.full_name:

@@ -38,7 +38,8 @@ class LinkCreate(LinkOptions):
 
 class RemoteRepositoryCreate(LinkOptions):
     name: str = Field(min_length=1, max_length=100, pattern=r"^[A-Za-z0-9_-][A-Za-z0-9_.-]*$")
-    organization: str = Field(default="", max_length=40, pattern=r"^([A-Za-z0-9_-][A-Za-z0-9_.-]*)?$")
+    organization: str = Field(default="", max_length=148,
+                              pattern=r"^([A-Za-z0-9_-][A-Za-z0-9_.-]*(/[A-Za-z0-9_-][A-Za-z0-9_.-]*)*)?$")
     description: str = Field(default="", max_length=255)
     private: bool = True
 

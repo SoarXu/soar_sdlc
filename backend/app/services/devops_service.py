@@ -4,7 +4,7 @@ import re
 from typing import Any
 
 from fastapi import HTTPException, status
-from sqlalchemy import tuple_
+from sqlalchemy import func, tuple_
 from sqlalchemy.orm import Session, defer
 
 from app.models.bug import Bug
@@ -201,8 +201,8 @@ def _commit_summaries(db: Session, commits: list[DevopsCommit], actor: User) -> 
     projects = dict(db.query(RepositoryLink.repository_id, RepositoryLink.project_id)
                     .filter(RepositoryLink.repository_id.in_({c.repository_id for c in commits if c.repository_id})).all())
     diffs = {r.id for r in db.query(DevopsCommit.id).filter(
-        DevopsCommit.id.in_(ids), (DevopsCommit.diff_text != "") | (DevopsCommit.diff_json.isnot(None)
-                                                                    & (DevopsCommit.diff_json != "null")))}
+        DevopsCommit.id.in_(ids), (DevopsCommit.diff_text != "") | (func.json_length(DevopsCommit.diff_json) > 0)
+        & (func.json_type(DevopsCommit.diff_json) != "NULL"))}
     summaries = []
     for commit in commits:
         summary = _commit_to_dict(commit)
@@ -254,7 +254,7 @@ def ingest_commit(db: Session, payload: DevopsCommitIngest, *, push_jobs: set[in
     data = payload.model_dump()
     binding = binding or find_link(db, payload.repository_id)
     if binding:
-        if not binding.enabled or payload.provider != "gitea":
+        if not binding.enabled or payload.provider != db.get(DevopsRepository, binding.repository_id).provider:
             raise HTTPException(409, "接入已停用或仓库平台不匹配")
         check_project(db, binding.project_id)
         data["external_project_id"] = str(binding.remote_id)
@@ -284,7 +284,7 @@ def ingest_commit(db: Session, payload: DevopsCommitIngest, *, push_jobs: set[in
         db.add(commit)
         db.flush()
 
-    # Only verified Gitea metadata can set this flag. A later push or manual
+    # Only verified remote metadata can set this flag. A later push or manual
     # re-import cannot undo it or turn an existing review snapshot into a new one.
     if merge_only:
         commit.is_merge_only = True
@@ -308,11 +308,18 @@ def ingest_commit(db: Session, payload: DevopsCommitIngest, *, push_jobs: set[in
     return commit
 
 
-def ingest_gitlab_webhook(db: Session, payload: dict[str, Any], *, webhook_token=None) -> list[DevopsCommit]:
+def ingest_gitlab_webhook(db: Session, payload: dict[str, Any], *, webhook_token=None, admin=False) -> list[DevopsCommit]:
+    """Legacy unbound Jenkins hooks. Linked repositories have their own authenticated endpoint."""
     project = payload.get("project") or {}
     repository = payload.get("repository") or {}
-    repo = _find_or_create_repository_from_webhook(db, project, repository)
+    if not isinstance(project, dict) or not isinstance(repository, dict):
+        raise HTTPException(422, "GitLab 项目格式无效")
+    repo = _legacy_gitlab_repository(db, project, repository, admin)
     jobs = verified_push_jobs(db, repo.id, webhook_token) if repo else set()
+    if not jobs and not admin:
+        raise HTTPException(403, "请使用仓库专属回调或配置已登记的 Jenkins Webhook 密钥")
+    if payload.get("object_kind", "push") != "push":
+        return []
     return _ingest_push(db, payload, repo, jobs)
 
 
@@ -625,17 +632,24 @@ def _commit_to_dict(commit: DevopsCommit) -> dict[str, Any]:
     }
 
 
-def _find_or_create_repository_from_webhook(db: Session, project: dict[str, Any], repository: dict[str, Any]) -> DevopsRepository | None:
+def _legacy_gitlab_repository(db, project, repository, admin):
     project_id = project.get("id")
     if project_id is None:
         return None
-    repo = (
+    repos = (
         db.query(DevopsRepository)
         .filter(DevopsRepository.provider == "gitlab", DevopsRepository.external_project_id == str(project_id), DevopsRepository.deleted == 0)
-        .first()
+        .with_for_update().all()
     )
-    if repo:
-        return repo
+    if repos:
+        url = project.get("web_url") or repository.get("homepage")
+        candidates = [r for r in repos if not url or not r.repository_url or
+                      r.repository_url.rstrip("/").removesuffix(".git") == url]
+        if len(candidates) != 1 or not candidates[0].enabled or find_link(db, candidates[0].id):
+            raise HTTPException(403, "请使用仓库管理中该仓库专属的 Webhook 地址")
+        return candidates[0]
+    if not admin:
+        raise HTTPException(403, "GitLab 仓库尚未登记")
     repo = DevopsRepository(
         provider="gitlab",
         name=project.get("name") or repository.get("name") or f"GitLab {project_id}",

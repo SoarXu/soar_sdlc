@@ -27,7 +27,7 @@
         <el-button v-if="row.oauth_enabled" type="primary" link :disabled="busy" @click="authorize(row)">
           {{ row.oauth_bound ? '重新授权' : '授权绑定' }}
         </el-button>
-        <span v-else class="muted">{{ row.provider === 'gitea' ? '请联系管理员配置 OAuth' : '暂不支持 OAuth' }}</span>
+        <span v-else class="muted">{{ supportsOAuth(row.provider) ? '请联系管理员配置 OAuth' : '暂不支持 OAuth' }}</span>
         <template v-if="row.oauth_bound">
           <el-button type="primary" link :disabled="busy" @click="run(row, 'verify')">验证</el-button>
           <el-button type="danger" link :disabled="busy" @click="run(row, 'remove')">解绑</el-button>
@@ -42,6 +42,7 @@ import { ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { unbindGitAccount, verifyGitAccount, startGitOAuth } from '../../api/devops'
 import { showActionError } from '../../utils/actionFeedback'
+import { supportsOAuth } from '../../utils/gitPlatforms'
 
 defineProps({ accounts: Array, admin: Boolean })
 const emit = defineEmits(['changed'])
@@ -50,7 +51,8 @@ const busy = ref(false)
 async function authorize(row) {
   busy.value = true
   try {
-    await ElMessageBox.confirm('申请范围为 ' + row.oauth_scope + '。实际权限由 Gitea 决定，授权成功后将替换当前平台的个人绑定。', '前往 Gitea 授权')
+    const platform = labels[row.provider]
+    await ElMessageBox.confirm('申请范围为 ' + row.oauth_scope + '。实际权限由 ' + platform + ' 决定，授权成功后将替换当前平台的个人绑定。', '前往 ' + platform + ' 授权')
     const { data } = await startGitOAuth(row.id)
     const url = new URL(data.url)
     if (url.searchParams.get('redirect_uri') !== window.location.origin + '/devops') {

@@ -1,4 +1,4 @@
-"""Server-side Gitea authorization code flow with PKCE."""
+"""Server-side Git authorization code flow with PKCE."""
 import base64
 import hashlib
 import json
@@ -14,10 +14,14 @@ from sqlalchemy.orm import Session
 from app.core.security import decrypt_secret, SecretConfigurationError
 from app.models.devops import DevopsGitPlatformConnection, GitOAuthConfig, GitOAuthState, GitAccount
 from app.services.git_platform_service import _encrypt_access_token
-from app.services.gitea_client import validated_root, _NoRedirect
+from app.services.git_client import validated_root, _NoRedirect
 
 
 PREFIX = "oauth:"
+PROVIDERS = {
+    "gitea": ("/login/oauth/authorize", "/login/oauth/access_token", "/api/v1/user", "login"),
+    "gitlab": ("/oauth/authorize", "/oauth/token", "/api/v4/user", "username"),
+}
 
 
 def _decrypt(value):
@@ -29,8 +33,8 @@ def _decrypt(value):
 
 def _platform(db, cid, active=True):
     row = db.query(DevopsGitPlatformConnection).filter_by(id=cid, deleted=0).with_for_update().first()
-    if not row or row.provider != "gitea" or (active and not row.enabled):
-        raise HTTPException(409, "请选择已启用的 Gitea 平台")
+    if not row or row.provider not in PROVIDERS or (active and not row.enabled):
+        raise HTTPException(409, "请选择已启用的 Gitea 或 GitLab 平台")
     validated_root(row.base_url)
     return row
 
@@ -45,7 +49,7 @@ def settings(db, cid):
 
 
 def configure(db, cid, data):
-    _platform(db, cid, False)
+    platform = _platform(db, cid, False)
     old = db.get(GitOAuthConfig, cid)
     if data:
         validated_root(data.redirect_uri)
@@ -58,7 +62,7 @@ def configure(db, cid, data):
         if secret:
             config.secret_encrypted = _encrypt_access_token(secret)
         config.client_id = data.client_id
-        config.scope = data.scope
+        config.scope = "api" if platform.provider == "gitlab" and "scope" not in data.model_fields_set else data.scope
         config.redirect_uri = data.redirect_uri
         db.add(config)
     elif old:
@@ -88,7 +92,7 @@ def begin(db, actor, cid):
     params = dict(client_id=config.client_id, redirect_uri=config.redirect_uri, state=state,
                   response_type="code", scope=config.scope, code_challenge_method="S256",
                   code_challenge=base64.urlsafe_b64encode(_digest(verifier)).decode().rstrip("="))
-    url = platform.base_url.rstrip("/") + "/login/oauth/authorize?" + urlencode(params)
+    url = validated_root(platform.base_url) + PROVIDERS[platform.provider][0] + "?" + urlencode(params)
     db.commit()
     return {"url": url}
 
@@ -101,26 +105,27 @@ def _request(request):
                 return result
     except (OSError, ValueError):
         pass
-    raise HTTPException(502, "Gitea 授权失败，请检查应用配置、授权范围或重新授权")
+    raise HTTPException(502, "Git 授权失败，请检查应用配置、授权范围或重新授权")
 
 
 def _exchange(platform, config, **params):
     body = urlencode(dict(client_id=config.client_id, client_secret=_decrypt(config.secret_encrypted), **params))
-    result = _request(Request(validated_root(platform.base_url) + "/login/oauth/access_token",
+    result = _request(Request(validated_root(platform.base_url) + PROVIDERS[platform.provider][1],
                               data=body.encode(), headers={"Accept": "application/json"}))
     token = result.get("access_token")
     refresh = result.get("refresh_token") or params.get("refresh_token")
     if not isinstance(token, str) or not token or not isinstance(result.get("expires_in"), int):
-        raise HTTPException(502, "Gitea 未返回有效授权凭证")
+        raise HTTPException(502, "Git 平台未返回有效授权凭证")
     return dict(access=token, refresh=refresh, expires=int(time.time()) + result["expires_in"])
 
 
 def profile(platform, token):
-    result = _request(Request(validated_root(platform.base_url) + "/api/v1/user",
+    path, field = PROVIDERS[platform.provider][2:]
+    result = _request(Request(validated_root(platform.base_url) + path,
                               headers={"Authorization": "Bearer " + token}))
-    if not isinstance(result.get("login"), str) or not result["login"]:
-        raise HTTPException(502, "无法确认 Gitea 用户身份")
-    return result["login"]
+    if not isinstance(result.get(field), str) or not result[field]:
+        raise HTTPException(502, "无法确认 Git 平台用户身份")
+    return result[field]
 
 
 def finish(db, actor, cid, data):

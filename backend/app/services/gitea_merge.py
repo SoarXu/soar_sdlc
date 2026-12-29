@@ -1,8 +1,8 @@
-"""Verify that landing a Gitea PR introduced no changes beyond its source."""
+"""Classify Git merges using verified remote metadata and complete tree entries."""
 from fastapi import HTTPException
 
 from app.services.commit_history_service import apply_git_metadata
-from app.services.gitea_client import check_branch, check_sha, repo_path
+from app.services.git_client import check_branch, check_sha
 
 
 def branch_repo(side):
@@ -12,7 +12,7 @@ def branch_repo(side):
 def _tree(client, path, sha, *, recursive):
     # Gitea may put the commit SHA in commit.tree.sha. Compare the actual Git
     # entries, including modes and binary files, instead of the rendered diff.
-    result = client.call(f"{path}/git/trees/{sha}", params={"recursive": "true"} if recursive else None)
+    result = client.tree(path, sha, recursive)
     rows = result["tree"]
     if (result.get("sha") != sha or not isinstance(rows, list) or result.get("truncated") is not False
             or result.get("total_count", len(rows)) != len(rows)):
@@ -33,10 +33,10 @@ def _changes(before, after):
             if before.get(name) != after.get(name)}
 
 
-def _optional_record(client, path):
+def _optional_record(fetch, *args):
     # History enrichment is best-effort. It must never block ingestion or CI.
     try:
-        result = client.call(path)
+        result = fetch(*args)
         return result if isinstance(result, dict) else {}
     except HTTPException:
         return {}
@@ -45,22 +45,22 @@ def _optional_record(client, path):
 def history_records(client, link, item, *, pull=None, prior=None):
     """Share verified remote records between history and review classification."""
     sha = check_sha(item.get("sha") or item.get("id"))
-    path = repo_path(link.full_name)
+    path = link.full_name
     if "parents" not in item and (not prior or prior.parent_shas is None):
         # Gitea push payloads don't include parents. Never assume the previous
         # commit in a push is the parent or assign a branch tip as a parent.
-        detail = _optional_record(client, f"{path}/git/commits/{sha}")
+        detail = _optional_record(client.commit, path, sha)
         if detail.get("sha") == sha:
             item = detail
     parents = item.get("parents")
     if pull is None and isinstance(parents, list) and len(parents) > 1 and (
             not prior or not prior.merge_info or not prior.is_merge_only):
-        pull = _optional_record(client, f"{path}/commits/{sha}/pull")
+        pull = _optional_record(client.commit_pull, path, sha)
     # Gitea's PR list sometimes omits merged_by. Only the individual PR record
     # can identify who merged it. The person who opened the PR may be different.
     if (pull and pull.get("merged") and not pull.get("merged_by") and type(pull.get("number")) is int
             and not (prior and prior.merge_info and prior.merge_info.get("merged_by"))):
-        detail = _optional_record(client, f"{path}/pulls/{pull['number']}")
+        detail = _optional_record(client.pull, path, pull["number"])
         if detail.get("number") == pull["number"] and detail.get("merge_commit_sha") == sha:
             pull = detail
     return item, pull
@@ -95,7 +95,7 @@ def verified_merge_only(client, link, item, *, pull=None):
     """Missing or ambiguous evidence must leave the commit eligible for review."""
     try:
         sha = check_sha(item.get("sha") or item.get("id"))
-        path = repo_path(link.full_name)
+        path = link.full_name
         parents = item.get("parents")
         if item.get("sha") != sha or not isinstance(parents, list) or len(parents) != 2:
             return False

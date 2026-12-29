@@ -1,7 +1,7 @@
 """Optional fields common to commit APIs and push events."""
 from fastapi import HTTPException
 
-from app.services.gitea_client import check_sha
+from app.services.git_client import check_sha
 
 
 def apply_git_metadata(commit, item):

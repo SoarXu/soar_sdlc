@@ -1,4 +1,4 @@
-"""Durable signed Gitea deliveries with background processing and explicit retry."""
+"""Durable authenticated deliveries with background processing and explicit retry."""
 from datetime import datetime
 import hashlib
 import hmac
@@ -8,9 +8,10 @@ from fastapi import HTTPException
 from sqlalchemy.exc import IntegrityError
 
 from app.db.session import SessionLocal
+from app.models.devops import DevopsRepository
 from app.models.devops_integration import GitDelivery
 from app.models.jenkins import JenkinsBinding
-from app.services.gitea_client import check_branch, check_sha, repo_path
+from app.services.git_client import check_branch, check_sha
 from app.services.repository_access import find_link, record, remote_for, require_link
 from app.services.repository_service import _secret, save_commit
 
@@ -46,21 +47,59 @@ def _extract(payload, event):
     return {"branch": branch, "after": check_sha(head) if head else None, "commits": commits}
 
 
-def receive_event(db, rid, payload, raw, signature, event, delivery, tasks):
-    link = find_link(db, rid)
-    if not link or not signature or not hmac.compare_digest(
-            hmac.digest(_secret(link).encode(), raw, "sha256").hex().encode(), signature.encode()):
-        raise HTTPException(403, "Gitea Webhook 签名校验失败")
-    source = payload.get("repository") or {}
-    if not isinstance(source, dict) or str(source.get("id")) != str(link.remote_id) or source.get("full_name") != link.full_name:
-        raise HTTPException(403, "Gitea 仓库身份不匹配")
-    require_link(db, rid, None)
+def _gitlab_payload(payload, header, link, repo):
+    source = payload.get("project")
+    if (not isinstance(source, dict) or source.get("id") != link.remote_id
+            or payload.get("project_id", link.remote_id) != link.remote_id
+            or source.get("path_with_namespace") != link.full_name
+            or (source.get("web_url") and source["web_url"].rstrip("/") != repo.repository_url.rstrip("/"))):
+        raise HTTPException(403, "GitLab 项目身份不匹配")
+    kind = payload.get("object_kind")
+    if header == "Merge Request Hook" and kind == "merge_request":
+        number = (payload.get("object_attributes") or {}).get("iid")
+        return "pull_request", _extract({"number": number}, "pull_request")
+    if header != "Push Hook" or kind != "push":
+        return None, None
+    clean = _extract(payload, "push")
+    if not clean:
+        return "push", None
+    count = len(clean["commits"])
+    total = payload.get("total_commits_count", count)
+    if type(total) is not int or not count <= total <= 100:
+        raise HTTPException(422, "推送计数无效或超过 100 个提交，请分批同步")
+    before = payload.get("before")
+    clean.update(total=total, before=check_sha(before) if before else None)
+    # Only store references. The platform credential reads authoritative metadata.
+    clean["commits"] = [{"id": item["id"]} for item in clean["commits"]]
+    return "push", clean
+
+
+def receive_event(db, rid, payload, raw, signature, event, delivery, tasks, *,
+                  gitlab_token=None, gitlab_event=None, gitlab_delivery=None):
     if len(raw) > 4_194_304:
         raise HTTPException(413, "事件过大，请通过仓库管理分批同步")
+    link = find_link(db, rid)
+    repo = db.get(DevopsRepository, rid) if link else None
+    if not repo:
+        raise HTTPException(403, "无法验证仓库回调")
     try:
-        clean = _extract(payload, event)
+        if repo.provider == "gitlab":
+            if not gitlab_token or not hmac.compare_digest(_secret(link).encode(), gitlab_token.encode()):
+                raise HTTPException(403, "GitLab Webhook 密钥验证失败")
+            event, clean = _gitlab_payload(payload, gitlab_event, link, repo)
+            delivery = gitlab_delivery
+        else:
+            if not signature or not hmac.compare_digest(
+                    hmac.digest(_secret(link).encode(), raw, "sha256").hex().encode(), signature.encode()):
+                raise HTTPException(403, "Gitea Webhook 签名校验失败")
+            source = payload.get("repository") or {}
+            if (not isinstance(source, dict) or str(source.get("id")) != str(link.remote_id)
+                    or source.get("full_name") != link.full_name):
+                raise HTTPException(403, "Gitea 仓库身份不匹配")
+            clean = _extract(payload, event)
     except (AttributeError, TypeError):
-        raise HTTPException(422, "Gitea 事件格式异常") from None
+        raise HTTPException(422, "Git 事件格式异常") from None
+    require_link(db, rid, None)
     if not clean:
         return {"accepted": 0}
     key = hashlib.sha256(delivery.encode() if delivery else raw).hexdigest()
@@ -92,9 +131,9 @@ def _apply(db, row):
         return 1
     branch, head = data["branch"], data["after"]
     jobs = {r.job_id for r in db.query(JenkinsBinding.job_id).filter_by(project_id=link.project_id, trigger_mode="push")}
-    commits = list(data["commits"])
-    if head and not any(c["id"] == head for c in commits):
-        tip = client.call(f"{repo_path(link.full_name)}/git/commits/{head}")
+    commits = client.push_commits(link.full_name, data) if client.provider == "gitlab" else list(data["commits"])
+    if head and not any((c.get("id") or c.get("sha")) == head for c in commits):
+        tip = client.commit(link.full_name, head)
         if tip.get("sha") != head:
             raise HTTPException(409, "无法核对分支最新提交")
         commits.append(tip)

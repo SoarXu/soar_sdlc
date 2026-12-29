@@ -1,5 +1,5 @@
 <template>
-  <el-empty v-if="!links.length" description="请先在仓库管理中关联项目和 Gitea 仓库">
+  <el-empty v-if="!links.length" description="请先在仓库管理中关联项目和 Git 仓库">
     <router-link :to="{ name: 'devops', query: { module: 'git', tab: 'repositories' } }">打开仓库管理</router-link>
   </el-empty>
   <template v-else>
@@ -29,7 +29,7 @@
         <template #default="{row}"><el-tag :type="row.protected ? 'success' : 'info'">{{ row.protected ? '已保护' : '未保护' }}</el-tag></template>
       </el-table-column>
     </el-table>
-    <el-table v-if="isPull" v-loading="loading" :data="rows" stripe row-key="id" empty-text="暂无合并请求，请同步或接入 Gitea 推送">
+    <el-table v-if="isPull" v-loading="loading" :data="rows" stripe row-key="id" empty-text="暂无合并请求，请同步或接入仓库 Webhook">
       <el-table-column label="合并请求" min-width="196">
         <template #default="{row}">
           <a :href="row.url" target="_blank" rel="noopener noreferrer">#{{ row.number }} {{ row.title }}</a>
@@ -59,9 +59,8 @@
       <el-table-column label="操作" width="171" fixed="right">
         <template #default="{ row }">
           <el-button link type="primary" @click="openDiff(row)">Diff</el-button>
-          <el-button v-if="row.state === 'merged' && current?.enabled && current.can_manage && row.merge_sha &&
-                           ['failure', 'aborted', 'unstable', 'not_built', 'error'].includes(row.package_status)"
-                     link type="primary" :disabled="busy" @click="act(row,'package')">重新打包</el-button>
+          <el-button v-if="row.can_package && current?.enabled && current.can_manage"
+                     link type="primary" :disabled="busy" @click="act(row,'package')">{{ row.package_status ? '重新打包' : '执行打包' }}</el-button>
           <template v-if="row.state === 'open' && current?.enabled">
             <el-button v-if="current.can_manage" link type="primary" :disabled="busy || !row.gate.configured" @click="act(row,'retry')">重新验证</el-button>
             <el-button v-if="current.can_manage && row.gate.ready" link type="success" :disabled="busy" @click="act(row,'merge')">允许合并</el-button>
@@ -109,7 +108,7 @@
         <p class="meta">按有效提交统计。可在提交记录中管理工作项关联，在代码评审中提审。</p>
       </template>
     </el-dialog>
-    <p v-if="isPull" class="meta">检查结果基于当前提交。最终合并由 Gitea 的分支保护规则控制。</p>
+    <p v-if="isPull" class="meta">检查结果基于当前提交。最终合并受 {{ platform }} 的分支保护规则控制。</p>
     <el-dialog v-model="visible" :title="isPull ? '新建合并请求' : '新建分支'" width="min(510px, 94vw)" :close-on-click-modal="false">
       <el-form label-position="top">
         <el-alert v-if="branchError" type="warning" :closable="false">
@@ -167,6 +166,7 @@ const route = useRoute()
 const isPull = computed(() => props.mode === 'pulls')
 const rid = ref(Number(route.query.repositoryId) || undefined)
 const current = computed(() => props.links.find(l => l.repository_id === rid.value))
+const platform = computed(() => current.value?.provider === 'gitlab' ? 'GitLab' : 'Gitea')
 const page = ref(1)
 const loading = ref(false)
 const busy = ref(false)
@@ -320,7 +320,7 @@ function create() {
   perform(async () => {
     if (isPull.value) await createPull(rid.value, { head: name.value, base: target.value, title: title.value, body: body.value })
     else await createBranch(rid.value, { name: name.value, source: target.value })
-    ElMessage.success('已在 Gitea 中创建')
+    ElMessage.success('已在 ' + platform.value + ' 中创建')
   })
 }
 function sync() {
@@ -333,8 +333,8 @@ function act(row, action) {
   perform(async () => {
     const sha = action === 'package' ? row.merge_sha : row.head_sha
     const messages = { retry: '将使用当前提交重新触发验证 Job。',
-      merge: '检查已通过，将调用 Gitea 合并此合并请求。合并后会按流水线规则触发后续构建。',
-      package: '将使用实际合并提交重新执行打包任务。' }
+      merge: '检查已通过，将在 ' + platform.value + ' 执行合并。合并后会按流水线规则触发后续构建。',
+      package: '将使用实际合并提交执行打包任务。' }
     await ElMessageBox.confirm(messages[action], '#' + row.number + ' · ' + sha.slice(0, 8))
     await pullAction(row.id, action, sha)
     ElMessage.success({ retry: '已安排验证', merge: '合并成功', package: '已安排打包' }[action])

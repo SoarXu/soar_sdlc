@@ -1,4 +1,4 @@
-"""Register a verified Gitea repository and ingest signed events independently of Jenkins."""
+"""Register a verified Git repository and ingest authenticated events independently of Jenkins."""
 from datetime import datetime
 import secrets
 
@@ -17,7 +17,7 @@ from app.models.workflow_definition import WorkflowState
 from app.services import devops_service, work_item_review_service
 from app.models.user import User
 from app.services.git_account_service import personal_client
-from app.services.gitea_client import check_branch, check_sha, repo_path, validated_root
+from app.services.git_client import check_branch, check_sha, platform_client, validated_root
 from app.services.gitea_merge import apply_history, history_records, verified_merge_only
 from app.services.project_permission_service import can_manage_project, visible_project_ids
 from app.services.repository_access import check_project, find_link, record, remote_for, require_link
@@ -70,6 +70,7 @@ def describe(db, link, actor):
     details = action.details if action else {}
     return {
         "merge_policy": merge_policy(link),
+        "provider": db.get(DevopsRepository, link.repository_id).provider,
         "created_by": link.created_by, "creator_name": creator.full_name if creator else None,
         "git_username": details.get("git_username"), "remote_created": details.get("remote_created", False),
         "repository_id": link.repository_id, "project_id": link.project_id, "project_name": project.name,
@@ -101,23 +102,41 @@ def create_link(db, actor, data):
         link_data = LinkCreate(project_id=data.project_id, connection_id=data.connection_id,
                                remote_id=remote["id"], install_hook=data.install_hook)
         try:
-            return _bind_remote(db, actor, link_data, remote, callback, encrypted, client.username, True)
+            return _bind_remote(db, actor, connection, link_data, remote, callback, encrypted, client.username, True)
         except (HTTPException, SQLAlchemyError) as exc:
             db.rollback()
             raise HTTPException(409, f"远端仓库 {remote['full_name']} 已创建，请刷新关联列表，未关联时选择导入已有仓库") from exc
-    return _bind_remote(db, actor, data, client.repository(data.remote_id), callback, encrypted, client.username, False)
+    remote = client.repository(data.remote_id)
+    if client.provider == "gitlab":
+        client.verify_code_access(remote["full_name"])
+    return _bind_remote(db, actor, connection, data, remote, callback, encrypted, client.username, False)
 
 
-def _bind_remote(db, actor, data, remote, callback, encrypted, git_username, created):
+def _bind_remote(db, actor, connection, data, remote, callback, encrypted, git_username, created):
+    provider = connection.provider
+    if len(remote["full_name"]) > 150 or len(remote["repository_url"]) > 1000 or len(remote["default_branch"]) > 128:
+        raise HTTPException(422, "仓库完整路径超过 150 个字符、默认分支超过 128 个字符或地址过长")
     if remote["archived"]:
         raise HTTPException(409, "不能接入已归档仓库")
     if db.query(RepositoryLink.id).filter_by(connection_id=data.connection_id, remote_id=data.remote_id).first():
         raise HTTPException(409, "此远端仓库已有项目关联")
+    if provider == "gitlab":
+        # Background events use the platform credential, never an arbitrary member's OAuth token.
+        try:
+            service = platform_client(connection)
+            service_repo = service.repository(data.remote_id)
+            service.verify_code_access(service_repo["full_name"])
+        except HTTPException as exc:
+            if exc.status_code not in {403, 404}:
+                raise
+            raise HTTPException(409, "GitLab 平台账号无法访问该项目，请先授予其读取仓库权限") from None
+        if service_repo["full_name"] != remote["full_name"]:
+            raise HTTPException(409, "GitLab 项目路径已变化，请刷新后重试")
     if data.repository_id:
         repo = db.query(DevopsRepository).filter_by(id=data.repository_id, deleted=0).with_for_update().first()
         if not repo or not repo.enabled:
             raise HTTPException(404, "请先登记并启用仓库")
-        if repo.provider != "gitea" or repo.external_project_id not in (None, "", str(data.remote_id)):
+        if repo.provider != provider or repo.external_project_id not in (None, "", str(data.remote_id)):
             raise HTTPException(409, "远端仓库与已有登记不匹配")
         if repo.repository_url and repo.repository_url.rstrip("/").removesuffix(".git") != remote["repository_url"]:
             raise HTTPException(409, "已登记的仓库地址与远端仓库不一致")
@@ -134,10 +153,10 @@ def _bind_remote(db, actor, data, remote, callback, encrypted, git_username, cre
             if not devops_service._object_exists(db, ref.object_type, ref.object_id, data.project_id):
                 raise HTTPException(409, "仓库已有其他项目的工作项记录，不能变更归属")
     else:
-        if db.query(DevopsRepository.id).filter_by(provider="gitea", repository_url=remote["repository_url"],
+        if db.query(DevopsRepository.id).filter_by(provider=provider, repository_url=remote["repository_url"],
                                                    deleted=0).first():
             raise HTTPException(409, "仓库已登记，请在该仓库上选择关联项目")
-        repo = DevopsRepository(name=remote["full_name"], provider="gitea")
+        repo = DevopsRepository(name=remote["full_name"], provider=provider)
     repo.repository_url = remote["repository_url"]
     repo.external_project_id = str(remote["id"])
     repo.default_branch = remote["default_branch"]
@@ -184,7 +203,7 @@ def install_hook(db, rid, actor, data):
     base = validated_root(data.base_url)
     if link.hook_id:
         if base != link.callback_base_url:
-            raise HTTPException(409, "已有回调，请在 Gitea 管理原 Webhook")
+            raise HTTPException(409, "已有回调，请在 Git 平台管理原 Webhook")
         return describe(db, link, actor)
     link.callback_base_url = base
     url = base + describe(db, link, actor)["webhook_path"]
@@ -199,7 +218,7 @@ def save_commit(db, client, link, item, branch, *, jobs=None, extra_message="", 
     info = item.get("commit") or item
     author = info.get("author") or {}
     message = str(info.get("message") or "")
-    prior = db.query(DevopsCommit).filter_by(repository_id=link.repository_id, provider="gitea", commit_sha=sha).first()
+    prior = db.query(DevopsCommit).filter_by(repository_id=link.repository_id, provider=client.provider, commit_sha=sha).first()
     if prior and prior.deleted:
         return None
     metadata, pull = history_records(client, link, item, pull=pull, prior=prior)
@@ -212,11 +231,11 @@ def save_commit(db, client, link, item, branch, *, jobs=None, extra_message="", 
             # A temporary diff failure must not lose the push or its references.
             pass
     row = devops_service.ingest_commit(db, DevopsCommitIngest(
-        provider="gitea", repository_id=link.repository_id, commit_sha=sha, branch_name=branch,
+        provider=client.provider, repository_id=link.repository_id, commit_sha=sha, branch_name=branch,
         message=message, title=(devops_service._first_line(message) or sha[:8])[:500],
         author_name=(author.get("name") or "")[:150], author_email=(author.get("email") or "")[:255],
         committed_at=devops_service._parse_datetime(author.get("date") or item.get("timestamp")),
-        diff_text=diff, web_url=client.base.removesuffix("/api/v1") + repo_path(link.full_name).removeprefix("/repos") + "/commit/" + sha,
+        diff_text=diff, web_url=client.commit_url(link.full_name, sha),
     ), binding=link, push_jobs=jobs, persist=False, merge_only=merge_only)
     apply_history(row, link, metadata, pull)
     if row.is_merge_only:
@@ -234,10 +253,9 @@ def sync_commits(db, rid, actor, data):
     link = require_link(db, rid, actor, manage=True, lock=True)
     client = remote_for(db, link)
     branch = check_branch(data.branch)
-    items = client.call(repo_path(link.full_name) + "/commits",
-                        params={"sha": branch, "page": data.page, "limit": data.limit})
+    items = client.commits(link.full_name, branch, data.page, data.limit)
     if not isinstance(items, list):
-        raise HTTPException(502, "Gitea 未返回提交列表")
+        raise HTTPException(502, "Git 平台未返回提交列表")
     count = sum(save_commit(db, client, link, row, branch) is not None for row in reversed(items[:data.limit]))
     link.last_sync_at = datetime.now()
     record(db, link.project_id, rid, actor, "repository.sync", branch=branch, count=count)

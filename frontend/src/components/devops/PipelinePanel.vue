@@ -55,8 +55,9 @@
       <el-checkbox v-model="form.auto_deploy_test" :disabled="!form.cd_job_id">合并后自动部署到测试环境</el-checkbox>
       <p class="help">CD Job 必须已经在交付模块绑定当前仓库的测试环境。生产环境仍需人工审批。</p>
       <p class="help">选择仅手动的 Job，并配置字符串参数 COMMIT_SHA。验证任务不应拥有上线凭证。</p>
-      <el-checkbox v-model="form.publish_status" :disabled="!form.verify_job_id">回写 Gitea 提交检查状态</el-checkbox>
-      <p v-if="form.publish_status" class="help">请在 Gitea 的目标分支保护中添加必需检查 <code>SDLC/{{ form.target_branch }}</code>。本平台保留已有的远端保护规则。</p>
+      <el-checkbox v-model="form.publish_status" :disabled="!form.verify_job_id">回写 Git 提交检查状态</el-checkbox>
+      <p v-if="form.publish_status && selected?.provider === 'gitlab'" class="help">将检查状态 <code>SDLC/{{ form.target_branch }}</code> 发布到 GitLab。服务账号需要 api 权限，请在 GitLab 单独配置合并限制。</p>
+      <p v-else-if="form.publish_status" class="help">请在 Gitea 的目标分支保护中添加必需检查 <code>SDLC/{{ form.target_branch }}</code>。本平台保留已有的远端保护规则。</p>
       <el-form-item label="启用流水线"><el-switch v-model="form.enabled" /></el-form-item>
     </el-form>
     <template #footer>

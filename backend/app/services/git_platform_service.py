@@ -2,7 +2,7 @@ import json
 from datetime import datetime, timezone
 from urllib.parse import urlparse
 from urllib.error import HTTPError, URLError
-from urllib.request import Request, urlopen
+from urllib.request import Request, build_opener
 
 from cryptography.fernet import InvalidToken
 from fastapi import HTTPException, status
@@ -10,7 +10,12 @@ from sqlalchemy.orm import Session
 
 from app.core.security import SecretConfigurationError, decrypt_secret, encrypt_secret
 from app.models.devops import DevopsGitPlatformConnection, GitAccount, GitOAuthConfig, GitOAuthState
+from app.services.git_client import _NoRedirect
 from app.views.devops_view import DevopsGitPlatformConnectionCreate
+
+
+# Profile probes carry service credentials, just like normal API requests.
+urlopen = build_opener(_NoRedirect()).open
 
 
 def list_connections(db: Session) -> list[dict]:
@@ -132,6 +137,9 @@ def _fetch_authenticated_username(connection: DevopsGitPlatformConnection, *, op
         with (opener or urlopen)(request, timeout=10) as response:
             payload = json.loads(response.read().decode("utf-8"))
     except HTTPError as error:
+        error.close()
+        if 300 <= error.code < 400:
+            raise GitPlatformConnectionError("Git 平台返回重定向，请填写最终服务根地址") from None
         raise GitPlatformConnectionError(f"Authentication failed (HTTP {error.code})") from error
     except URLError:
         raise GitPlatformConnectionError("Could not reach the Git platform") from None

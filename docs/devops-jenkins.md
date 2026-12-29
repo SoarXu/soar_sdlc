@@ -21,12 +21,14 @@
 
 自动构建要求 Jenkins Job 定义字符串参数 `COMMIT_SHA`，并在检出步骤使用这个完整 SHA。可再定义 `BRANCH_NAME` 接收分支名。分支规则支持 `main`、`feature/*` 等写法。一次推送含多条提交时，逐条判断。相同 Job、触发方式和提交的重复事件只入队一次。
 
-在 Git 平台配置 JSON 格式的推送事件，使用 Git 服务能访问的 SDLC 后端地址，加上下表路径。两端填写相同的 Webhook 密钥，至少 8 个字符。请单独生成此密钥，与 Jenkins API Token 分开保管。
+**已关联项目的仓库**请使用「Git → 仓库管理 → Webhook」给出的专属路径 `/api/v1/devops/repositories/{rid}/webhook`。GitLab 用户可按 [GitLab 接入和验收步骤](devops-gitlab.md) 安装推送和合并请求事件。
+
+下表仅适用于未关联项目的旧接入。配置 JSON 格式的推送事件，使用 Git 服务能访问的 SDLC 后端地址，加上下表路径。两端填写相同的 Webhook 密钥，至少 8 个字符。请单独生成此密钥，与 Jenkins API Token 分开保管。
 
 | 平台 | 后端路径 | 校验方式 |
 | --- | --- | --- |
 | Gitea | `/api/v1/devops/gitea/webhook` | 按原始请求体校验 `X-Gitea-Signature` |
-| GitLab | `/api/v1/devops/gitlab/webhook` | 已配置密钥的仓库校验 `X-Gitlab-Token` |
+| GitLab | `/api/v1/devops/gitlab/webhook` | 外部推送必须匹配已登记仓库及 Jenkins 规则的 `X-Gitlab-Token`，禁止匿名登记 |
 
 选择 **评审通过** 时，在提交说明里写入真实工作项编号，如 `TASK-30`。平台按该工作项的当前状态、工作流和评审人配置决定能否提审。构建结果不会代替评审决定。
 

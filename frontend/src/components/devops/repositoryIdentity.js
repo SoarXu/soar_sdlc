@@ -13,8 +13,10 @@ function pathFromAddress(address) {
 
 export function repositoryIdentity(row) {
   const fullName = row.link?.full_name || row.full_name || pathFromAddress(row.repository_url)
-  const [owner, name] = fullName.split('/')
-  if (!owner || !name) return { name: row.name || fullName || '—', owner: '—' }
+  const separator = fullName.lastIndexOf('/')
+  if (separator <= 0 || separator === fullName.length - 1) return { name: row.name || fullName || '—', owner: '—' }
+  const owner = fullName.slice(0, separator)
+  const name = fullName.slice(separator + 1)
   // Keep locally assigned aliases and the original identity used for API requests.
   return { name: row.name && row.name !== fullName ? row.name : name, owner }
 }

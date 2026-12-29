@@ -6,6 +6,17 @@ const viewSource = await readFile(new URL('../components/devops/GitWorkspace.vue
 const adminSource = await readFile(new URL('./GitPlatformsView.vue', import.meta.url), 'utf8')
 const apiSource = await readFile(new URL('../api/devops.js', import.meta.url), 'utf8')
 
+test('GitLab OAuth and repository onboarding support nested groups and per-repository push tokens', async () => {
+  const oauth = await readFile(new URL('../components/devops/GitOAuthSettings.vue', import.meta.url), 'utf8')
+  const repo = await readFile(new URL('../components/devops/RepositoryAccess.vue', import.meta.url), 'utf8')
+  assert.match(adminSource, /supportsOAuth\(row.provider\)/)
+  assert.match(oauth, /gitOAuthDefaults/)
+  assert.match(repo, /supportsOAuth\(p.provider\)/)
+  assert.match(repo, /群组路径/)
+  assert.match(repo, /Secret Token/)
+  assert.doesNotMatch(viewSource, /已绑定 Gitea 账号/)
+})
+
 test('DevOps places Git platform management before repository and review workflows', () => {
   const platformsTab = viewSource.indexOf('label="我的 Git 账号" name="platforms"')
   const commitsTab = viewSource.indexOf('name="commits"')

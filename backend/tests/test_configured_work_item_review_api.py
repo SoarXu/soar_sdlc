@@ -234,9 +234,9 @@ def test_work_item_decision_updates_only_commits_in_the_review_round(client, dec
         assert detail["review_time"]
     tasks = client.get(f"{base}/review-tasks").json()
     assert {row["commit_id"]: row["status"] for row in tasks if row["commit_id"] in ids} == dict.fromkeys(ids, expected)
-    replay = client.post(f"{base}/gitlab/webhook", json={
-        "commits": [{"id": first["commit_sha"], "message": message}],
-    }, headers={"X-Test-No-Auth": "1"})
+    payload = {"commits": [{"id": first["commit_sha"], "message": message}]}
+    assert client.post(f"{base}/gitlab/webhook", json=payload, headers={"X-Test-No-Auth": "1"}).status_code == 403
+    replay = client.post(f"{base}/gitlab/webhook", json=payload)
     assert replay.status_code == 200
     assert not {"reviewer_id", "review_time", "review_remark"}.intersection(replay.json()[0])
     assert client.get(f"{base}/work-item-reviews", headers=reviewer).json() == []

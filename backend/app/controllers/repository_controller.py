@@ -112,9 +112,13 @@ async def _body(request: Request):
 @router.post("/repositories/{rid}/webhook")
 def webhook(rid: int, payload: dict[str, Any], tasks: BackgroundTasks, body: bytes = Depends(_body), db: Session = Depends(get_db),
             x_gitea_event: str | None = Header(None), x_gitea_signature: str | None = Header(None),
-            x_gitea_delivery: str | None = Header(None)):
+            x_gitea_delivery: str | None = Header(None), x_gitlab_event: str | None = Header(None),
+            x_gitlab_token: str | None = Header(None), x_gitlab_webhook_uuid: str | None = Header(None),
+            x_gitlab_event_uuid: str | None = Header(None), idempotency_key: str | None = Header(None)):
     return repository_event_service.receive_event(db, rid, payload, body, x_gitea_signature, x_gitea_event,
-                                                  x_gitea_delivery, tasks)
+                                                  x_gitea_delivery, tasks, gitlab_token=x_gitlab_token,
+                                                  gitlab_event=x_gitlab_event,
+                                                  gitlab_delivery=idempotency_key or x_gitlab_webhook_uuid or x_gitlab_event_uuid)
 
 
 @router.get("/repository-links/{rid}/events")

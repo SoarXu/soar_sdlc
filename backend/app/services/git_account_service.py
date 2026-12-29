@@ -2,7 +2,7 @@ from fastapi import HTTPException
 
 from app.services import git_oauth
 from app.models.devops import DevopsGitPlatformConnection, GitAccount, GitOAuthConfig, GitOAuthState
-from app.services.gitea_client import GiteaClient
+from app.services.git_client import platform_client
 
 
 def oauth_accounts(db, actor):
@@ -57,4 +57,4 @@ def personal_client(db, actor, cid):
     if not account or not account.verified:
         raise HTTPException(403, "请先在「我的 Git 账号」绑定并验证此平台的个人账号")
     bearer = git_oauth.access_token(db, account)
-    return GiteaClient(db.get(DevopsGitPlatformConnection, cid), account=account, bearer=bearer)
+    return platform_client(db.get(DevopsGitPlatformConnection, cid), account=account, bearer=bearer)

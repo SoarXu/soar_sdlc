@@ -39,6 +39,15 @@ def test_delivery_migration_preserves_existing_tables_and_matches_models():
         migration.op = Operations(MigrationContext.configure(db))
         migration.upgrade()
         migration.upgrade()
+        # Compare the current ORM to the schema after all delivery revisions.
+        for revision in ("20261224_001_merge_policy", "20261224_002_pipeline_cd",
+                         "20261224_003_pipeline_branches", "20261224_004_release_artifacts"):
+            spec = importlib.util.spec_from_file_location(revision, file.with_name(revision + ".py"))
+            step = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(step)
+            step.op = migration.op
+            step.upgrade()
+            step.upgrade()
         inspector = sa.inspect(db)
         tables = set(inspector.get_table_names()) - {"devops_pull_requests"}
         assert len(tables) == 8

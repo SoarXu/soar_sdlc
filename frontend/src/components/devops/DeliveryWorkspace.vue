@@ -26,7 +26,7 @@
     </div>
     <el-alert v-if="problem" type="error" :title="problem" :closable="false" show-icon />
     <el-empty v-else-if="!data && !loading" description="请选择可访问的项目" />
-    <el-empty v-else-if="data && !connected" description="此项目尚未关联 Gitea 仓库">
+    <el-empty v-else-if="data && !connected" description="此项目尚未关联 Git 仓库">
       <p class="muted">关联项目后，可从代码提交追溯到版本发布和环境部署。</p>
       <router-link :to="{name: 'devops', query: {module: 'git', tab: 'repositories'}}">前往仓库管理</router-link>
     </el-empty>

@@ -26,7 +26,7 @@
           </el-table-column>
           <el-table-column label="操作" width="225" fixed="right">
             <template #default="{ row }">
-              <el-button v-if="row.provider === 'gitea'" type="primary" link @click="oauth.open(row)">OAuth</el-button>
+              <el-button v-if="supportsOAuth(row.provider)" type="primary" link @click="oauth.open(row)">OAuth</el-button>
               <el-tooltip content="测试连接" placement="top"><el-button circle :icon="Connection" :loading="testingGitPlatformId === row.id" @click="testGitPlatform(row)" /></el-tooltip>
               <el-tooltip content="编辑配置" placement="top"><el-button circle :icon="Edit" @click="editGitPlatform(row)" /></el-tooltip>
               <el-tooltip content="删除配置" placement="top"><el-button circle type="danger" :icon="Delete" @click="removeGitPlatform(row)" /></el-tooltip>
@@ -44,9 +44,11 @@
         </div>
         <el-form-item label="服务地址" required>
           <el-input v-model="gitPlatformForm.base_url" :placeholder="gitPlatformUrlPlaceholder(gitPlatformForm.provider)" />
+          <small v-if="gitPlatformForm.provider === 'gitlab'">填写 HTTPS 站点根地址，保留部署子路径，省略 /api/v4。本机可用 HTTP 回环地址。</small>
         </el-form-item>
         <el-form-item label="服务账号访问令牌" required>
           <el-input v-model="gitPlatformForm.access_token" type="password" show-password :placeholder="editingGitPlatformId ? '留空则保留现有令牌' : '输入服务账号访问令牌'" autocomplete="new-password" />
+          <small v-if="gitPlatformForm.provider === 'gitlab'">服务账号需能读取目标项目。同步使用 read_api，回写构建状态还需 api 和相应项目权限。</small>
         </el-form-item>
         <el-form-item label="启用"><el-switch v-model="gitPlatformForm.enabled" /></el-form-item>
       </el-form>
@@ -58,6 +60,7 @@
 
 <script setup>
 import { onMounted, reactive, ref } from 'vue'
+import { supportsOAuth } from '../utils/gitPlatforms'
 import GitOAuthSettings from '../components/devops/GitOAuthSettings.vue'
 const oauth = ref(null)
 import { Connection, Edit, Delete } from '@element-plus/icons-vue'

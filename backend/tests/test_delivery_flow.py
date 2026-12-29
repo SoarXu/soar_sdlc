@@ -11,6 +11,7 @@ from app.models.test_run import TestRun as Run, TestRunCase as RunCase
 from app.services.jenkins_service import process_jenkins_jobs
 from test_configured_work_item_review_api import _configured_item, _headers
 from test_jenkins_integration_api import connect, remote, JOB
+from test_gitlab_integration import lab, link as gitlab_link, event as gitlab_event, commit as gitlab_commit
 from test_repository_integration import BASE, SHA, OUTSIDE, git_remote, repo_link, signed, push
 
 ENVS = BASE + "/environments"
@@ -21,16 +22,23 @@ PARAMS = ["ARTIFACT_URL", "ARTIFACT_SHA256", "SDLC_ENVIRONMENT", "SDLC_DEPLOYMEN
 
 
 @pytest.fixture()
-def delivery(client, git_remote, remote):
+def delivery(client, git_remote, remote, request):
     item = _configured_item("task")
     pid = item["project_id"]
     with SessionLocal() as db:
         db.get(Project, pid).owner_id = item["reviewer_id"]
         db.commit()
-    rid = repo_link(client, git_remote, item)
+    message = f"TASK-{item['id']} changes"
+    if getattr(request, "param", "gitea") == "gitlab":
+        gitlab = request.getfixturevalue("lab")
+        rid = gitlab_link(client, gitlab, item)
+        gitlab.commits[SHA] = gitlab_commit(SHA, message)
+        assert gitlab_event(client, gitlab, rid, ref="refs/heads/main", after=SHA,
+                            commits=[{"id": SHA}]).status_code == 200
+    else:
+        rid = repo_link(client, git_remote, item)
+        assert signed(client, rid, push(SHA, message, "main")).status_code == 200
     cid = connect(client, remote)
-    event = push(SHA, f"TASK-{item['id']} changes", "main")
-    assert signed(client, rid, event).status_code == 200
     job_ids = {}
     for name in [JOB, "stage", "production"]:
         if name != JOB:
@@ -153,6 +161,7 @@ def test_approval_invalidated_by_reopening_tests_or_artifact_change(client, deli
     assert len(c.remote.posts) == 1
 
 
+@pytest.mark.parametrize("delivery", ["gitea", "gitlab"], indirect=True)
 def test_test_to_production_and_rollback_are_traceable_with_distinct_deployment_records(client, delivery):
     c = delivery
     test = environment(client, c, "stage", "test")

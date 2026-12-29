@@ -1,4 +1,4 @@
-"""Remote branch and pull requests; SDLC never performs a merge."""
+"""Branch and change request orchestration for project-linked repositories."""
 from datetime import datetime
 
 from fastapi import HTTPException
@@ -8,7 +8,7 @@ from app.models.devops import DevopsCommit, DevopsJenkinsBuild, DevopsJenkinsJob
 from app.models.devops_integration import ChangeRequest, RepositoryLink, RepositoryPipeline
 from app.models.jenkins import JenkinsBinding, JenkinsRun
 from app.services import devops_service, repository_service
-from app.services.gitea_client import check_branch, check_sha, repo_path
+from app.services.git_client import check_branch, check_sha
 from app.services.gitea_merge import branch_repo
 from app.services.jenkins_client import JenkinsClient, job_parameters
 from app.services.project_permission_service import visible_project_ids
@@ -16,10 +16,13 @@ from app.services.repository_access import record, remote_for, require_link
 from app.services.review_commit_service import reviews_for_commits
 
 
+RETRYABLE_PACKAGE_STATES = {"failure", "error", "aborted", "unstable", "not_built"}
+
+
 def branches(db, rid, actor, page):
     link = require_link(db, rid, actor)
     source = remote_for(db, link)
-    rows = source.call(repo_path(link.full_name) + "/branches", params={"page": page, "limit": 50})
+    rows = source.branches(link.full_name, page)
     return [{"name": row["name"], "sha": (row.get("commit") or {}).get("id"),
              "protected": bool(row.get("protected")), "is_default": row["name"] == db.get(DevopsRepository, rid).default_branch,
              "links": devops_service.resolve_commit_references(db, row["name"], project_id=link.project_id)}
@@ -28,7 +31,7 @@ def branches(db, rid, actor, page):
 
 def create_branch(db, rid, actor, data):
     link = require_link(db, rid, actor, manage=True)
-    source = remote_for(db, link, actor=actor)
+    source = remote_for(db, link, actor=actor) if actor else remote_for(db, link)
     params = {"new_branch_name": check_branch(data.name), "old_branch_name": check_branch(data.source)}
     branch = source.create_branch(link.full_name, **params)
     record(db, link.project_id, rid, actor, "branch.create", git_username=source.username, **params)
@@ -121,8 +124,10 @@ def _enqueue(db, pr, pipeline, commit, mode, *, retry=False):
 def validate_run(db, run, job, commit):
     column = ChangeRequest.verify_run_id if run.trigger_mode == "verify" else ChangeRequest.package_run_id
     pr = db.query(ChangeRequest).filter(column == run.id).first()
+    if not pr:
+        return False
     pipeline = pipeline_for(db, job.repository_id, pr.target_branch)
-    if (not pr or not commit or not pipeline or not pipeline.enabled or pipeline.target_branch != pr.target_branch
+    if (not commit or not pipeline or not pipeline.enabled or pipeline.target_branch != pr.target_branch
             or pr.repository_id != job.repository_id or commit.repository_id != job.repository_id):
         return False
     if run.trigger_mode == "verify":
@@ -133,7 +138,7 @@ def validate_run(db, run, job, commit):
 def _check_source(link, data):
     head, base = data.get("head") or {}, data.get("base") or {}
     if any(branch_repo(side) != link.remote_id for side in (head, base)):
-        raise HTTPException(409, "此接入只处理同仓库合并请求，跨仓库代码请在 Gitea 核对")
+        raise HTTPException(409, "此接入只处理同仓库合并请求，跨仓库代码请在 Git 平台核对")
     return check_sha(head.get("sha")), check_branch(head.get("ref")), check_branch(base.get("ref"))
 
 
@@ -151,11 +156,10 @@ def _snapshot(db, link, client, data, *, trigger=False):
     row.state = "merged" if data.get("merged") else data.get("state", "open")
     row.mergeable = data.get("mergeable") is True and not data.get("draft")
     row.synced_at = datetime.now()
-    path = repo_path(link.full_name)
-    raw_commits = client.call(f"{path}/pulls/{number}/commits", params={"page": 1, "limit": 50})
+    raw_commits = client.pull_commits(link.full_name, number, 1)
     if not isinstance(raw_commits, list) or len(raw_commits) > 50 or not raw_commits:
         raise HTTPException(409, "无法获取完整的合并请求提交")
-    if len(raw_commits) == 50 and client.call(f"{path}/pulls/{number}/commits", params={"page": 2, "limit": 50}):
+    if len(raw_commits) == 50 and client.pull_commits(link.full_name, number, 2):
         raise HTTPException(409, "单次评审最多 50 个提交，请拆分合并请求")
     if raw_commits[0].get("sha") == sha:
         raw_commits.reverse()
@@ -176,7 +180,7 @@ def _snapshot(db, link, client, data, *, trigger=False):
         _enqueue(db, row, pipeline, commits[-1], "verify")
     if row.state == "merged" and data.get("merge_commit_sha"):
         row.merge_sha = check_sha(data["merge_commit_sha"])
-        metadata = client.call(f"{path}/git/commits/{row.merge_sha}")
+        metadata = client.commit(link.full_name, row.merge_sha)
         if metadata.get("sha") != row.merge_sha:
             raise HTTPException(409, "无法确认目标分支实际合并的提交")
         landed = repository_service.save_commit(db, client, link, metadata, target, pull=data)
@@ -190,7 +194,7 @@ def receive_pull(db, link, client, payload):
     if not isinstance(number, int) or number <= 0:
         raise HTTPException(422, "合并请求缺少编号")
     # Fetch the current remote revision. Old webhook deliveries may arrive out of order.
-    data = client.call(f"{repo_path(link.full_name)}/pulls/{number}")
+    data = client.pull(link.full_name, number)
     if data.get("number") != number:
         raise HTTPException(409, "合并请求编号不一致")
     return _snapshot(db, link, client, data, trigger=True)
@@ -201,7 +205,7 @@ def create_pull(db, rid, actor, data):
     client = remote_for(db, link, actor=actor)
     if check_branch(data.head) == check_branch(data.base):
         raise HTTPException(422, "源分支和目标分支不能相同")
-    remote = client.call(repo_path(link.full_name) + "/pulls", data=data.model_dump(), timeout=30)
+    remote = client.create_pull(link.full_name, data)
     pr = _snapshot(db, link, client, remote, trigger=True)
     record(db, link.project_id, rid, actor, "pull.create", git_username=client.username, number=pr.number)
     db.commit()
@@ -211,7 +215,7 @@ def create_pull(db, rid, actor, data):
 def sync_pulls(db, rid, actor, page):
     link = require_link(db, rid, actor, manage=True, lock=True)
     client = remote_for(db, link)
-    rows = client.call(repo_path(link.full_name) + "/pulls", params={"state": "all", "page": page, "limit": 10})
+    rows = client.pulls(link.full_name, page)
     count = 0
     for data in rows:
         if branch_repo(data.get("head") or {}) != link.remote_id:
@@ -246,7 +250,7 @@ def commit_checks(db, pr):
     return result
 
 
-def evaluate(db, pr, link=None):
+def evaluate(db, pr, link=None, *, include_remote=True):
     link = link or db.query(RepositoryLink).filter_by(repository_id=pr.repository_id).one()
     policy = repository_service.merge_policy(link)
     pipeline = pipeline_for(db, pr.repository_id, pr.target_branch)
@@ -264,11 +268,12 @@ def evaluate(db, pr, link=None):
     passed = bool(configured and run and run.job_id == pipeline.verify_job_id and run.status == "success"
                   and build and build.commit_id == head_id and build.commit_sha == pr.head_sha and build.status == "success"
                   and not (build.raw_payload or {}).get("test_failed"))
-    ready = (pr.state == "open" and pr.mergeable
+    remote_ok = pr.mergeable or not include_remote
+    ready = (pr.state == "open" and remote_ok
              and (not link.require_work_item or linked == len(states))
              and (not link.require_code_review or approved)
              and (not link.require_build or passed))
-    failed = (not pr.mergeable or pr.state != "open" or (link.require_code_review and "rejected" in states)
+    failed = (not remote_ok or pr.state != "open" or (link.require_code_review and "rejected" in states)
               or (link.require_build and status in {"error", "aborted", "failure", "unstable", "success"} and not passed))
     checking = status in {"pending", "dispatching", "queued", "running"}
     state = "success" if ready else "failure" if failed else "checking" if checking else "pending"
@@ -282,11 +287,18 @@ def evaluate(db, pr, link=None):
 def describe(db, pr, link):
     repo = db.get(DevopsRepository, pr.repository_id)
     package = db.get(JenkinsRun, pr.package_run_id) if pr.package_run_id else None
+    can_package = False
+    if (pr.state == "merged" and pr.merge_sha
+            and (not package or package.status in RETRYABLE_PACKAGE_STATES)):
+        pipeline = pipeline_for(db, pr.repository_id, pr.target_branch)
+        can_package = bool(pipeline and pipeline.enabled and pipeline.package_job_id)
+    resource = "-/merge_requests" if repo.provider == "gitlab" else "pulls"
     return {"id": pr.id, "repository_id": pr.repository_id, "project_id": link.project_id, "number": pr.number,
             "title": pr.title, "head_sha": pr.head_sha, "merge_sha": pr.merge_sha, "state": pr.state,
-            "url": f"{repo.repository_url}/pulls/{pr.number}", "mergeable": pr.mergeable,
+            "url": f"{repo.repository_url}/{resource}/{pr.number}", "mergeable": pr.mergeable,
             "head_branch": pr.head_branch, "target_branch": pr.target_branch, "commit_ids": pr.commit_ids,
-            "package_status": package.status if package else None, "package_error": package.last_error if package else None,
+            "can_package": can_package, "package_status": package.status if package else None,
+            "package_error": package.last_error if package else None,
             "links": repository_service.pull_links(db, pr.commit_ids), "gate": evaluate(db, pr, link), "synced_at": pr.synced_at, "last_error": pr.last_error}
 
 
@@ -305,8 +317,11 @@ def pull_diff(db, actor, pid):
         raise HTTPException(404, "合并请求不存在")
     link = require_link(db, row.repository_id, actor)
     client = remote_for(db, link)
-    path = f"{repo_path(link.full_name)}/pulls/{row.number}.diff"
-    return {"diff_text": client.call(path, raw=True, timeout=12)}
+    if client.provider == "gitlab":
+        current = client.pull(link.full_name, row.number)
+        if _check_source(link, current) != (row.head_sha, row.head_branch, row.target_branch):
+            raise HTTPException(409, "合并请求已更新，请先同步再查看差异")
+    return {"diff_text": client.pull_diff(link.full_name, row.number)}
 
 
 def act(db, actor, pid, sha, action):
@@ -319,19 +334,21 @@ def act(db, actor, pid, sha, action):
         return retry_package(db, actor, link, row, sha)
     if row.state != "open" or row.head_sha != sha:
         raise HTTPException(409, "合并请求已变更，请同步后再操作")
-    client = remote_for(db, link)
-    current = client.call(f"{repo_path(link.full_name)}/pulls/{row.number}")
+    personal_merge = action == "merge" and db.get(DevopsRepository, row.repository_id).provider == "gitlab"
+    client = remote_for(db, link, actor=actor if personal_merge else None)
+    current = client.pull(link.full_name, row.number)
     if current.get("state") != "open" or _check_source(link, current) != (sha, row.head_branch, row.target_branch):
         raise HTTPException(409, "远端合并请求已更新，请先同步")
     if action == "merge":
         gate = evaluate(db, row, link)
         if not gate["ready"]:
             raise HTTPException(409, "合并检查尚未通过，请先完成所有启用的检查")
-        remote = client
-        path = repo_path(link.full_name)
-        remote.call(f"{path}/pulls/{row.number}/merge", data={"Do": "merge"}, method="POST", timeout=30)
-        merged = remote.call(f"{path}/pulls/{row.number}")
-        row = _snapshot(db, link, remote, merged, trigger=True)
+        if current.get("draft") or current.get("mergeable") is not True:
+            raise HTTPException(409, "远端暂不可合并，请检查分支保护和合并状态")
+        merged = client.merge_pull(link.full_name, row.number, sha)
+        if merged.get("number") != row.number or _check_source(link, merged) != (sha, row.head_branch, row.target_branch):
+            raise HTTPException(409, "远端合并结果已变化，请同步核对")
+        row = _snapshot(db, link, client, merged, trigger=True)
         record(db, link.project_id, row.repository_id, actor, "pull.merge", number=row.number, sha=row.merge_sha)
         db.commit()
         return describe(db, row, link)
@@ -360,14 +377,14 @@ def retry_package(db, actor, link, row, sha):
     previous = db.get(JenkinsRun, row.package_run_id) if row.package_run_id else None
     if (row.state != "merged" or row.merge_sha != sha or not pipeline or not pipeline.enabled
             or not pipeline.package_job_id or pipeline.target_branch != row.target_branch
-            or (previous and previous.status not in {"failure", "error", "aborted", "unstable", "not_built"})):
+            or (previous and previous.status not in RETRYABLE_PACKAGE_STATES)):
         raise HTTPException(409, "仅对此目标分支未打包或打包失败的合并请求执行重试")
-    current = remote_for(db, link).call(f"{repo_path(link.full_name)}/pulls/{row.number}")
+    current = remote_for(db, link).pull(link.full_name, row.number)
     if (not current.get("merged") or current.get("merge_commit_sha") != sha
             or _check_source(link, current) != (row.head_sha, row.head_branch, row.target_branch)):
         raise HTTPException(409, "远端合并结果已变化，请检查实际合并提交")
     commit = db.query(DevopsCommit).filter_by(repository_id=row.repository_id, commit_sha=sha,
-                                                provider="gitea", deleted=0).one_or_none()
+                                                deleted=0).one_or_none()
     if not commit:
         raise HTTPException(409, "没有可用的合并提交")
     _enqueue(db, row, pipeline, commit, "package", retry=True)
@@ -389,19 +406,19 @@ def publish_gates():
                 continue
             try:
                 link = require_link(db, pr.repository_id, None)
-                result = evaluate(db, pr, link)
+                # GitLab may be waiting for this very status before allowing a merge.
+                # Publish SDLC checks independently. The merge action still verifies both.
+                gitlab = db.get(DevopsRepository, pr.repository_id).provider == "gitlab"
+                result = evaluate(db, pr, link, include_remote=not gitlab)
                 key = pr.head_sha + "/" + result["state"]
                 if pr.published == key:
                     continue
                 remote = remote_for(db, link)
-                path = repo_path(link.full_name)
-                current = remote.call(f"{path}/pulls/{pr.number}")
+                current = remote.pull(link.full_name, pr.number)
                 if (current.get("state") != "open" or _check_source(link, current) !=
                         (pr.head_sha, pr.head_branch, pr.target_branch)):
                     raise HTTPException(409, "远端已变化，请同步后回写")
-                remote.call(f"{path}/statuses/{pr.head_sha}", data={
-                    "state": result["state"], "context": "SDLC/" + pr.target_branch,
-                    "description": "SDLC review and CI: " + result["state"]})
+                remote.publish_status(link.full_name, pr.head_sha, pr.target_branch, pr.head_branch, result["state"])
                 pr.published, pr.last_error = key, None
             except HTTPException as exc:
                 pr.last_error = exc.detail

@@ -46,7 +46,7 @@
     <el-table-column label="操作" width="200" fixed="right">
       <template #default="{ row }">
         <template v-if="!row.link && admin">
-          <el-button v-if="row.provider === 'gitea'" link type="primary" @click="open('link', row)">关联项目</el-button>
+          <el-button v-if="supportsOAuth(row.provider)" link type="primary" @click="open('link', row)">关联项目</el-button>
           <el-button link type="primary" @click="emit('edit', row)">编辑</el-button>
           <el-button link type="danger" @click="emit('remove', row)">删除</el-button>
         </template>
@@ -64,18 +64,20 @@
              :show-close="!saving" :close-on-press-escape="!saving" align-center @closed="secret = ''">
     <el-form label-position="top" :disabled="saving" class="access-form" @submit.prevent>
       <template v-if="creating || mode === 'link'">
-        <el-alert v-if="!connections.length" type="warning" :closable="false" title="请先在「我的 Git 账号」绑定 Gitea，并确认管理员已验证平台连接" />
+        <el-alert v-if="!connections.length" type="warning" :closable="false" title="请在「我的 Git 账号」绑定对应的 Gitea 或 GitLab 账号，并确认管理员已验证平台连接" />
         <el-form-item label="Git 平台连接" required>
           <el-select v-model="form.connection_id" @change="creating ? draft.organization = '' : browse(1)">
-            <el-option v-for="c in connections" :key="c.id" :value="c.id" :label="c.name + ' · ' + c.authenticated_username" />
+            <el-option v-for="c in connections" :key="c.id" :value="c.id" :label="providerName(c.provider) + ' · ' + c.name + ' · ' + c.authenticated_username" />
           </el-select>
+          <small v-if="isGitLab">GitLab 服务账号需要能访问项目。私有项目请先确认服务账号已加入对应群组。</small>
         </el-form-item>
         <template v-if="creating">
           <el-form-item label="仓库名称" required>
             <el-input v-model.trim="draft.name" maxlength="100" placeholder="例如 order-service" />
           </el-form-item>
-          <el-form-item label="组织（选填）">
-            <el-input v-model.trim="draft.organization" maxlength="40" :placeholder="'留空则创建到连接账号 ' + account + ' 下'" />
+          <el-form-item :label="isGitLab ? '群组路径（选填）' : '组织（选填）'">
+            <el-input v-model.trim="draft.organization" :maxlength="isGitLab ? 148 : 40" :placeholder="'留空则创建到连接账号 ' + account + ' 下'" />
+            <small v-if="isGitLab">填写完整路径，例如 team/qa。请确认你有权在此群组创建项目。</small>
           </el-form-item>
           <el-form-item label="仓库描述">
             <el-input v-model.trim="draft.description" maxlength="255" placeholder="选填" />
@@ -105,7 +107,7 @@
         </el-form-item>
         <section v-if="admin" class="hook-config" aria-label="Webhook 配置">
           <div class="hook-title">
-            <el-checkbox v-model="install">关联时在 Gitea 安装 Webhook</el-checkbox>
+            <el-checkbox v-model="install">关联时在 {{ platformLabel }} 安装 Webhook</el-checkbox>
             <el-button link type="primary" :aria-expanded="advanced" @click="advanced = !advanced">
               {{ advanced ? '收起设置' : '高级设置' }}
               <el-icon><ArrowDown :class="{ expanded: advanced }" /></el-icon>
@@ -117,9 +119,9 @@
           </div>
           <div v-if="install && !advanced" class="hook-note endpoint">回调根地址　{{ callback }}</div>
           <div v-if="advanced" class="advanced">
-            <el-form-item v-if="install" label="Gitea 可访问的 SDLC 根地址" required>
+            <el-form-item v-if="install" :label="platformLabel + ' 可访问的 SDLC 根地址'" required>
               <el-input v-model.trim="callback" maxlength="600" placeholder="https://sdlc.example.com" />
-              <small>本机回调需允许 Gitea 向此地址投递。跨主机或容器请填写可访问的 HTTPS 地址。</small>
+              <small>远端服务需要能向此地址投递。跨主机或容器请填写可访问的 HTTPS 地址。</small>
             </el-form-item>
             <el-form-item label="仓库 Webhook 密钥（可选）">
               <el-input v-model.trim="secret" type="password" show-password maxlength="512" autocomplete="new-password"
@@ -129,7 +131,7 @@
                 <el-button v-if="secret" link type="primary" @click="copySecret">复制密钥</el-button>
                 <el-button v-if="secret" link @click="secret = ''">清空</el-button>
               </div>
-              <small>自定义密钥至少 8 个字符。手动配置 Gitea 时，请在保存前复制密钥，保存后无法查看。</small>
+              <small>自定义密钥至少 8 个字符。手动配置时，请在保存前复制密钥，保存后无法查看。</small>
             </el-form-item>
           </div>
         </section>
@@ -147,8 +149,9 @@
           <el-input v-model.trim="callback" :disabled="!admin || selected.link.installed" />
         </el-form-item>
         <el-form-item label="Webhook 地址"><code>{{ callback.replace(/\/+$/, '') + selected.link.webhook_path }}</code></el-form-item>
-        <p v-if="!selected.link.installed">安装时自动使用已保存的密钥。手动配置时，请在 Gitea 选择 JSON，勾选推送与合并请求，并填写相同的密钥。</p>
-        <el-alert v-if="selected.link.installed" title="已安装 Webhook，请在 Gitea 查看投递日志" type="success" :closable="false" />
+        <p v-if="!selected.link.installed && isGitLab">自动安装需要 GitLab Maintainer 或更高权限。手动配置时选择 Push events 和 Merge request events，在 Secret Token 中填写相同密钥。</p>
+        <p v-else-if="!selected.link.installed">安装时自动使用已保存的密钥。手动配置时，请在 Gitea 选择 JSON，勾选推送与合并请求，并填写相同的密钥。</p>
+        <el-alert v-else :title="'已安装 Webhook，请在 ' + platformLabel + ' 查看投递日志'" type="success" :closable="false" />
         <p class="muted">最近收到事件 {{ fmt(selected.link.last_event_at) }} · 最近同步 {{ fmt(selected.link.last_sync_at) }}</p>
         <el-button v-if="admin" link type="primary" @click="rotate">更换密钥</el-button>
         <div class="project-tab-toolbar event-title">
@@ -190,11 +193,11 @@ import { repositoryEvents, retryEvent, configureRepository, createRemoteReposito
 import { generateWebhookSecret, linkPayload } from '../../utils/repositoryWebhook'
 import { showActionError } from '../../utils/actionFeedback'
 import { repositoryIdentity } from './repositoryIdentity'
+import { supportsOAuth } from '../../utils/gitPlatforms'
 
 const policyDialog = ref(null)
 const props = defineProps({ repositories: Array, platforms: Array, links: Array, admin: Boolean, providerName: Function })
 const emit = defineEmits(['changed', 'edit', 'remove'])
-const connections = computed(() => props.platforms.filter(p => p.provider === 'gitea' && p.enabled && p.verified && p.connection_status === 'connected'))
 const rows = computed(() => props.repositories.map(r => ({ ...r, link: props.links.find(l => l.repository_id === r.id) })))
 const mode = ref('link')
 const selected = ref(null)
@@ -206,7 +209,13 @@ const projects = ref([])
 const remote = ref([])
 const form = reactive({})
 const creating = computed(() => mode.value === 'create')
-const account = computed(() => connections.value.find(c => c.id === form.connection_id)?.authenticated_username || '')
+const connections = computed(() => props.platforms.filter(p => supportsOAuth(p.provider) && p.enabled &&
+  p.verified && p.connection_status === 'connected' && (!selected.value?.provider || selected.value.provider === p.provider)))
+const connection = computed(() => connections.value.find(c => c.id === form.connection_id))
+const account = computed(() => connection.value?.authenticated_username || '')
+const provider = computed(() => selected.value?.provider || selected.value?.link?.provider || connection.value?.provider)
+const isGitLab = computed(() => provider.value === 'gitlab')
+const platformLabel = computed(() => provider.value ? props.providerName(provider.value) : 'Git 平台')
 const draft = reactive({})
 const branch = ref('')
 const callback = ref('')
@@ -311,7 +320,7 @@ function toggle(row) {
 }
 function rotate() {
   perform(async () => {
-    const { value } = await ElMessageBox.prompt('保存后请立即在 Gitea 更新相同密钥。', '更换 Webhook 密钥',
+    const { value } = await ElMessageBox.prompt('保存后请立即在 ' + platformLabel.value + ' 更新相同密钥。', '更换 Webhook 密钥',
       { inputType: 'password', inputValidator: v => v?.trim().length >= 8 || '至少 8 个字符' })
     await configureRepository(selected.value.id, { webhook_secret: value.trim() })
   })
@@ -322,14 +331,17 @@ function save() {
     if (!creating.value && !form.remote_id) return ElMessage.warning('请选择远端仓库')
     const validName = /^[A-Za-z0-9_-][A-Za-z0-9_.-]*$/
     if (creating.value && !validName.test(draft.name)) return ElMessage.warning('仓库名称可用字母、数字、下划线、短横线和点，不能以点开头')
-    if (creating.value && draft.organization && !validName.test(draft.organization)) return ElMessage.warning('请填写有效的组织名称')
+    if (creating.value && draft.organization) {
+      const groups = isGitLab.value ? draft.organization.split('/') : [draft.organization]
+      if (!groups.every(part => validName.test(part))) return ElMessage.warning('请填写有效的组织名称或群组路径')
+    }
     if (secret.value && secret.value.length < 8) {
       advanced.value = true
       return ElMessage.warning('自定义密钥至少 8 个字符，也可留空由系统自动生成')
     }
     if (install.value && !callback.value) {
       advanced.value = true
-      return ElMessage.warning('请填写 Gitea 可访问的 SDLC 根地址')
+      return ElMessage.warning('请填写 ' + platformLabel.value + ' 可访问的 SDLC 根地址')
     }
   }
   perform(async () => {
@@ -350,7 +362,7 @@ function save() {
       const { data } = await syncRepository(selected.value.id, { branch: branch.value, page: syncPage.value })
       ElMessage.success('已同步 ' + data.count + ' 条提交')
     } else {
-      await ElMessageBox.confirm('将向 Gitea 仓库 ' + selected.value.name + ' 添加推送及合并请求回调，请确认地址可达。', '安装 Webhook')
+      await ElMessageBox.confirm('将向 ' + platformLabel.value + ' 仓库 ' + selected.value.name + ' 添加推送及合并请求回调，请确认地址可达。', '安装 Webhook')
       await installRepositoryHook(selected.value.id, { base_url: callback.value })
       ElMessage.success('已安装 Webhook')
     }

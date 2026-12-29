@@ -1,52 +1,9 @@
-"""Bounded, authenticated requests against a verified Gitea connection."""
-import json
-import re
-from http.client import HTTPException as HttpIOError
-from urllib.error import HTTPError
-from urllib.parse import quote, urlencode, urlsplit
-from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
+"""Gitea REST endpoints and provider-specific response handling."""
+from urllib.parse import quote
 
-from cryptography.fernet import InvalidToken
 from fastapi import HTTPException
 
-from app.core.security import SecretConfigurationError, decrypt_secret
-
-
-class _NoRedirect(HTTPRedirectHandler):
-    def redirect_request(self, *args):
-        return None
-
-
-def validated_root(value: str) -> str:
-    try:
-        parsed = urlsplit(value)
-        if (not parsed.hostname or parsed.username is not None or parsed.password is not None
-                or parsed.port == 0 or parsed.query or parsed.fragment or "\\" in value
-                or any(c.isspace() or ord(c) < 32 for c in value)
-                or not re.fullmatch(r"[A-Za-z0-9_./-]*", parsed.path)
-                or any(p in {".", ".."} for p in parsed.path.split("/"))
-                or (parsed.scheme != "https" and not (parsed.scheme == "http" and
-                    parsed.hostname in {"127.0.0.1", "localhost", "::1"}))):
-            raise ValueError
-    except ValueError:
-        raise HTTPException(422, "请使用 HTTPS 服务根地址。本机可以使用 HTTP 回环地址") from None
-    return value.rstrip("/")
-
-
-def check_sha(sha):
-    if not isinstance(sha, str) or not re.fullmatch(r"[a-fA-F0-9]{40}(?:[a-fA-F0-9]{24})?", sha):
-        raise HTTPException(422, "提交必须使用完整的 Git SHA")
-    return sha.lower()
-
-
-def check_branch(name):
-    if (not isinstance(name, str) or not 1 <= len(name) <= 255
-            or name.startswith(("-", "/", ".")) or name.endswith(("/", ".", ".lock"))
-            or any(part.startswith(".") or part.endswith(".lock") for part in name.split("/"))
-            or any(s in name for s in ("..", "//", "@{", "\\"))
-            or re.search(r"[\x00-\x20\x7f~^:?*\[]", name)):
-        raise HTTPException(422, "分支名称无效")
-    return name
+from app.services.git_client import GitClient, check_sha
 
 
 def repo_path(name):
@@ -56,94 +13,29 @@ def repo_path(name):
     return "/repos/" + "/".join(quote(p, safe="") for p in parts)
 
 
-class GiteaClient:
-    def __init__(self, connection, *, account=None, bearer=None):
-        if not connection or connection.deleted or connection.provider != "gitea" or not connection.enabled \
-                or connection.connection_status != "connected":
-            raise HTTPException(409, "请先启用并验证 Gitea 连接")
-        self.base = validated_root(connection.base_url) + "/api/v1"
-        try:
-            self.username = account.username if account else connection.authenticated_username
-            if account and not bearer:
-                raise HTTPException(403, "请重新授权 Git 账号")
-            token = bearer or decrypt_secret(connection.access_token_encrypted or "")
-        except (InvalidToken, SecretConfigurationError):
-            raise HTTPException(409, "无法读取 Gitea 凭证，请检查平台连接") from None
-        self.headers = {"Authorization": ("Bearer " if bearer else "token ") + token, "Content-Type": "application/json"}
-        self.opener = build_opener(ProxyHandler({}), _NoRedirect())
+class GiteaClient(GitClient):
+    provider = "gitea"
+    label = "Gitea"
+    api_path = "/api/v1"
+    username = None
 
-    def call(self, path, *, params=None, data=None, raw=False, method=None, timeout=5):
-        suffix = "?" + urlencode(params) if params else ""
-        request = Request(self.base + path + suffix, headers=self.headers,
-                          data=json.dumps(data).encode() if data is not None else None, method=method)
-        try:
-            with self.opener.open(request, timeout=timeout) as response:
-                limit = 1_048_576 if raw else 4_194_304
-                data = response.read(limit + 1)
-                if len(data) > limit:
-                    raise HTTPException(502, "Gitea 响应过大，请在远端查看详情")
-                if raw:
-                    return data.decode("utf-8", errors="replace")
-                result = json.loads(data) if data else {}
-                if not isinstance(result, (dict, list)):
-                    raise ValueError
-                return result
-        except HTTPError as exc:
-            exc.close()
-            if exc.code == 404:
-                raise HTTPException(404, "Gitea 仓库或记录不存在，或账号无权访问") from None
-            if exc.code in (401, 403):
-                raise HTTPException(403, f"Gitea 认证失败或权限不足（HTTP {exc.code}），请检查令牌及仓库权限") from None
-            if exc.code == 409 and path.endswith("/branches") and request.get_method() == "POST":
-                raise HTTPException(409, "Gitea 分支已存在，请刷新列表或更换名称") from None
-            if exc.code == 409 and path.endswith("/repos") and request.get_method() == "POST":
-                raise HTTPException(409, "仓库已存在，请更换名称或选择导入已有仓库") from None
-            if exc.code == 422:
-                raise HTTPException(422, "Gitea 拒绝了请求，请检查提交的参数") from None
-            raise HTTPException(502, f"Gitea 请求失败（HTTP {exc.code}），请检查连接和令牌权限") from None
-        except (OSError, HttpIOError) as exc:
-            if isinstance(getattr(exc, "reason", exc), TimeoutError):
-                raise HTTPException(504, "Gitea 请求超时，请稍后核对远端结果") from None
-            raise HTTPException(502, "Gitea 连接失败或中断，请检查网络和平台地址") from None
-        except ValueError:
-            raise HTTPException(502, "Gitea 响应格式异常") from None
+    @staticmethod
+    def token_header(token):
+        return {"Authorization": "token " + token}
 
-    def create_branch(self, name, *, new_branch_name, old_branch_name):
-        path = repo_path(name) + "/branches"
-        target = path + "/" + quote(new_branch_name, safe="")
-        # A pre-existing branch must never be credited to a timed-out request.
-        try:
-            self.call(target)
-        except HTTPException as exc:
-            if exc.status_code != 404:
-                raise
-        else:
-            raise HTTPException(409, "Gitea 分支已存在，请刷新列表或更换名称")
+    @staticmethod
+    def pagination(page, limit):
+        return {"page": page, "limit": limit}
 
-        try:
-            result = self.call(path, timeout=30, data={
-                "new_branch_name": new_branch_name, "old_branch_name": old_branch_name,
-            })
-            if (not isinstance(result, dict) or result.get("name") != new_branch_name
-                    or not isinstance(result.get("commit"), dict) or not result["commit"].get("id")):
-                raise HTTPException(502, "Gitea 响应格式异常")
-            return result
-        except HTTPException as exc:
-            if exc.status_code not in (502, 504):
-                raise
-            # A push can finish after the connection closes. Never replay the POST.
-            try:
-                branch = self.call(target)
-                base = self.call(path + "/" + quote(old_branch_name, safe=""))
-                if (branch["name"] == new_branch_name and base["name"] == old_branch_name
-                        and check_sha(branch["commit"]["id"]) == check_sha(base["commit"]["id"])):
-                    return branch
-            except (HTTPException, KeyError, TypeError):
-                pass
-            reason = "请求超时" if exc.status_code == 504 else "响应异常"
-            raise HTTPException(exc.status_code, f"Gitea {reason}，未能确认分支是否创建，请先刷新分支列表") from None
+    def branches_path(self, name):
+        return repo_path(name) + "/branches"
+
+    def branch_data(self, name, source):
+        return {"new_branch_name": name, "old_branch_name": source}
 
     def create_repository(self, options):
+        if "/" in options.organization or len(options.organization) > 40:
+            raise HTTPException(422, "请填写有效的 Gitea 组织名称")
         path = f"/orgs/{quote(options.organization, safe='')}/repos" if options.organization else "/user/repos"
         result = self.call(path, data={"name": options.name, "description": options.description,
                                       "private": options.private, "auto_init": True}, timeout=15)
@@ -198,3 +90,42 @@ class GiteaClient:
         if type(created_id) is not int or created_id <= 0:
             raise HTTPException(502, "未获得有效的 Webhook 编号，请在 Gitea 核对安装结果")
         return created_id
+
+    def commit_url(self, name, sha):
+        return self.root + repo_path(name).removeprefix("/repos") + "/commit/" + check_sha(sha)
+
+    def commits(self, name, branch, page, limit):
+        return self.call(repo_path(name) + "/commits", params={"sha": branch, **self.pagination(page, limit)})
+
+    def commit(self, name, sha):
+        return self.call(f"{repo_path(name)}/git/commits/{check_sha(sha)}")
+
+    def commit_pull(self, name, sha):
+        return self.call(f"{repo_path(name)}/commits/{check_sha(sha)}/pull")
+
+    def tree(self, name, sha, recursive):
+        return self.call(f"{repo_path(name)}/git/trees/{check_sha(sha)}",
+                         params={"recursive": "true"} if recursive else None)
+
+    def pulls(self, name, page):
+        return self.call(repo_path(name) + "/pulls", params={"state": "all", **self.pagination(page, 10)})
+
+    def pull(self, name, number):
+        return self.call(f"{repo_path(name)}/pulls/{number}")
+
+    def pull_commits(self, name, number, page):
+        return self.call(f"{repo_path(name)}/pulls/{number}/commits", params=self.pagination(page, 50))
+
+    def pull_diff(self, name, number):
+        return self.call(f"{repo_path(name)}/pulls/{number}.diff", raw=True, timeout=12)
+
+    def create_pull(self, name, data):
+        return self.call(repo_path(name) + "/pulls", data=data.model_dump(), timeout=30)
+
+    def merge_pull(self, name, number, sha):
+        self.call(f"{repo_path(name)}/pulls/{number}/merge", data={"Do": "merge"}, method="POST", timeout=30)
+        return self.pull(name, number)
+
+    def publish_status(self, name, sha, target, branch, status):
+        self.call(f"{repo_path(name)}/statuses/{check_sha(sha)}", data={
+            "state": status, "context": "SDLC/" + target, "description": "SDLC review and CI: " + status})

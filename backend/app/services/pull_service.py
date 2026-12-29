@@ -1,5 +1,5 @@
 """Branch and change request orchestration for project-linked repositories."""
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from fastapi import HTTPException
 
@@ -292,7 +292,7 @@ def describe(db, pr, link):
             and (not package or package.status in RETRYABLE_PACKAGE_STATES)):
         pipeline = pipeline_for(db, pr.repository_id, pr.target_branch)
         can_package = bool(pipeline and pipeline.enabled and pipeline.package_job_id)
-    resource = "-/merge_requests" if repo.provider == "gitlab" else "pulls"
+    resource = {"gitlab": "-/merge_requests", "github": "pull"}.get(repo.provider, "pulls")
     return {"id": pr.id, "repository_id": pr.repository_id, "project_id": link.project_id, "number": pr.number,
             "title": pr.title, "head_sha": pr.head_sha, "merge_sha": pr.merge_sha, "state": pr.state,
             "url": f"{repo.repository_url}/{resource}/{pr.number}", "mergeable": pr.mergeable,
@@ -317,7 +317,7 @@ def pull_diff(db, actor, pid):
         raise HTTPException(404, "合并请求不存在")
     link = require_link(db, row.repository_id, actor)
     client = remote_for(db, link)
-    if client.provider == "gitlab":
+    if client.provider in {"gitlab", "github"}:
         current = client.pull(link.full_name, row.number)
         if _check_source(link, current) != (row.head_sha, row.head_branch, row.target_branch):
             raise HTTPException(409, "合并请求已更新，请先同步再查看差异")
@@ -334,7 +334,7 @@ def act(db, actor, pid, sha, action):
         return retry_package(db, actor, link, row, sha)
     if row.state != "open" or row.head_sha != sha:
         raise HTTPException(409, "合并请求已变更，请同步后再操作")
-    personal_merge = action == "merge" and db.get(DevopsRepository, row.repository_id).provider == "gitlab"
+    personal_merge = action == "merge" and db.get(DevopsRepository, row.repository_id).provider in {"gitlab", "github"}
     client = remote_for(db, link, actor=actor if personal_merge else None)
     current = client.pull(link.full_name, row.number)
     if current.get("state") != "open" or _check_source(link, current) != (sha, row.head_branch, row.target_branch):
@@ -406,19 +406,29 @@ def publish_gates():
                 continue
             try:
                 link = require_link(db, pr.repository_id, None)
-                # GitLab may be waiting for this very status before allowing a merge.
+                # GitLab and GitHub may be waiting for this status before allowing a merge.
                 # Publish SDLC checks independently. The merge action still verifies both.
-                gitlab = db.get(DevopsRepository, pr.repository_id).provider == "gitlab"
-                result = evaluate(db, pr, link, include_remote=not gitlab)
+                provider = db.get(DevopsRepository, pr.repository_id).provider
+                result = evaluate(db, pr, link, include_remote=provider not in {"gitlab", "github"})
                 key = pr.head_sha + "/" + result["state"]
-                if pr.published == key:
+                already_sent = pr.published == key
+                # A required status can unblock GitHub without another pull_request event.
+                # Recheck for a bounded interval without posting the same status again.
+                refresh = (provider == "github" and result["state"] == "success" and not pr.mergeable
+                           and pr.synced_at > datetime.now() - timedelta(minutes=5))
+                if already_sent and not refresh:
                     continue
                 remote = remote_for(db, link)
                 current = remote.pull(link.full_name, pr.number)
                 if (current.get("state") != "open" or _check_source(link, current) !=
                         (pr.head_sha, pr.head_branch, pr.target_branch)):
                     raise HTTPException(409, "远端已变化，请同步后回写")
-                remote.publish_status(link.full_name, pr.head_sha, pr.target_branch, pr.head_branch, result["state"])
+                if provider == "github":
+                    pr.mergeable = current.get("mergeable") is True and not current.get("draft")
+                    if not already_sent:
+                        pr.synced_at = datetime.now()
+                if not already_sent:
+                    remote.publish_status(link.full_name, pr.head_sha, pr.target_branch, pr.head_branch, result["state"])
                 pr.published, pr.last_error = key, None
             except HTTPException as exc:
                 pr.last_error = exc.detail

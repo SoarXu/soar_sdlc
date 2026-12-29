@@ -15,13 +15,22 @@ from app.core.security import decrypt_secret, SecretConfigurationError
 from app.models.devops import DevopsGitPlatformConnection, GitOAuthConfig, GitOAuthState, GitAccount
 from app.services.git_platform_service import _encrypt_access_token
 from app.services.git_client import validated_root, _NoRedirect
+from app.services.github_client import github_urls
 
 
 PREFIX = "oauth:"
 PROVIDERS = {
     "gitea": ("/login/oauth/authorize", "/login/oauth/access_token", "/api/v1/user", "login"),
     "gitlab": ("/oauth/authorize", "/oauth/token", "/api/v4/user", "username"),
+    "github": ("/login/oauth/authorize", "/login/oauth/access_token", "/user", "login"),
 }
+
+
+def _roots(platform):
+    if platform.provider == "github":
+        return github_urls(platform.base_url)
+    root = validated_root(platform.base_url)
+    return root, root
 
 
 def _decrypt(value):
@@ -34,8 +43,8 @@ def _decrypt(value):
 def _platform(db, cid, active=True):
     row = db.query(DevopsGitPlatformConnection).filter_by(id=cid, deleted=0).with_for_update().first()
     if not row or row.provider not in PROVIDERS or (active and not row.enabled):
-        raise HTTPException(409, "请选择已启用的 Gitea 或 GitLab 平台")
-    validated_root(row.base_url)
+        raise HTTPException(409, "请选择已启用的 Gitea、GitLab 或 GitHub 平台")
+    _roots(row)
     return row
 
 
@@ -62,7 +71,8 @@ def configure(db, cid, data):
         if secret:
             config.secret_encrypted = _encrypt_access_token(secret)
         config.client_id = data.client_id
-        config.scope = "api" if platform.provider == "gitlab" and "scope" not in data.model_fields_set else data.scope
+        defaults = {"gitlab": "api", "github": "repo"}
+        config.scope = data.scope if "scope" in data.model_fields_set else defaults.get(platform.provider, data.scope)
         config.redirect_uri = data.redirect_uri
         db.add(config)
     elif old:
@@ -92,7 +102,7 @@ def begin(db, actor, cid):
     params = dict(client_id=config.client_id, redirect_uri=config.redirect_uri, state=state,
                   response_type="code", scope=config.scope, code_challenge_method="S256",
                   code_challenge=base64.urlsafe_b64encode(_digest(verifier)).decode().rstrip("="))
-    url = validated_root(platform.base_url) + PROVIDERS[platform.provider][0] + "?" + urlencode(params)
+    url = _roots(platform)[1] + PROVIDERS[platform.provider][0] + "?" + urlencode(params)
     db.commit()
     return {"url": url}
 
@@ -110,18 +120,24 @@ def _request(request):
 
 def _exchange(platform, config, **params):
     body = urlencode(dict(client_id=config.client_id, client_secret=_decrypt(config.secret_encrypted), **params))
-    result = _request(Request(validated_root(platform.base_url) + PROVIDERS[platform.provider][1],
+    result = _request(Request(_roots(platform)[1] + PROVIDERS[platform.provider][1],
                               data=body.encode(), headers={"Accept": "application/json"}))
     token = result.get("access_token")
     refresh = result.get("refresh_token") or params.get("refresh_token")
-    if not isinstance(token, str) or not token or not isinstance(result.get("expires_in"), int):
+    if not isinstance(token, str) or not token:
         raise HTTPException(502, "Git 平台未返回有效授权凭证")
-    return dict(access=token, refresh=refresh, expires=int(time.time()) + result["expires_in"])
+    lifetime = result.get("expires_in")
+    # Standard GitHub OAuth Apps issue a token without an expiry or refresh token.
+    if platform.provider == "github" and lifetime is None:
+        return dict(access=token, refresh=None, expires=None)
+    if type(lifetime) is not int or lifetime <= 0:
+        raise HTTPException(502, "Git 平台未返回有效凭证期限")
+    return dict(access=token, refresh=refresh, expires=int(time.time()) + lifetime)
 
 
 def profile(platform, token):
     path, field = PROVIDERS[platform.provider][2:]
-    result = _request(Request(validated_root(platform.base_url) + path,
+    result = _request(Request(_roots(platform)[0] + path,
                               headers={"Authorization": "Bearer " + token}))
     if not isinstance(result.get(field), str) or not result[field]:
         raise HTTPException(502, "无法确认 Git 平台用户身份")
@@ -156,7 +172,7 @@ def finish(db, actor, cid, data):
 
 def access_token(db, account):
     tokens = json.loads(_decrypt(account.token_encrypted[len(PREFIX):]))
-    if tokens["expires"] > time.time() + 60:
+    if tokens["expires"] is None or tokens["expires"] > time.time() + 60:
         return tokens["access"]
     # Persist rotated credentials independently, even when the calling Git operation rolls back.
     with Session(db.get_bind()) as session, session.begin():
@@ -164,7 +180,7 @@ def access_token(db, account):
         if not current or not current.token_encrypted.startswith(PREFIX):
             raise HTTPException(409, "账号已变更，请重新操作")
         tokens = json.loads(_decrypt(current.token_encrypted[len(PREFIX):]))
-        if tokens["expires"] <= time.time() + 60:
+        if tokens["expires"] is not None and tokens["expires"] <= time.time() + 60:
             config = session.get(GitOAuthConfig, current.connection_id)
             platform = session.get(DevopsGitPlatformConnection, current.connection_id)
             if not config or not tokens["refresh"] or not platform.enabled or platform.deleted:

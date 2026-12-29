@@ -100,6 +100,12 @@ def sync(rid: int, data: SyncCommits, db: Session = Depends(get_db), actor=Depen
     return service.sync_commits(db, rid, actor, data)
 
 
+@router.get("/repository-links/{rid}/github-actions/runs")
+def github_actions_runs(rid: int, head_sha: str, page: int = Query(1, ge=1, le=10000),
+                        db: Session = Depends(get_db), actor=Depends(get_current_user)):
+    return service.github_actions_runs(db, rid, actor, head_sha, page)
+
+
 @router.post("/commits/{commit_id}/fetch-diff")
 def diff(commit_id: int, db: Session = Depends(get_db), actor=Depends(get_current_user)):
     return service.fetch_diff(db, actor, commit_id)
@@ -114,11 +120,15 @@ def webhook(rid: int, payload: dict[str, Any], tasks: BackgroundTasks, body: byt
             x_gitea_event: str | None = Header(None), x_gitea_signature: str | None = Header(None),
             x_gitea_delivery: str | None = Header(None), x_gitlab_event: str | None = Header(None),
             x_gitlab_token: str | None = Header(None), x_gitlab_webhook_uuid: str | None = Header(None),
-            x_gitlab_event_uuid: str | None = Header(None), idempotency_key: str | None = Header(None)):
+            x_gitlab_event_uuid: str | None = Header(None), idempotency_key: str | None = Header(None),
+            x_github_event: str | None = Header(None), x_github_delivery: str | None = Header(None),
+            x_hub_signature_256: str | None = Header(None)):
     return repository_event_service.receive_event(db, rid, payload, body, x_gitea_signature, x_gitea_event,
                                                   x_gitea_delivery, tasks, gitlab_token=x_gitlab_token,
                                                   gitlab_event=x_gitlab_event,
-                                                  gitlab_delivery=idempotency_key or x_gitlab_webhook_uuid or x_gitlab_event_uuid)
+                                                  gitlab_delivery=idempotency_key or x_gitlab_webhook_uuid or x_gitlab_event_uuid,
+                                                  github_signature=x_hub_signature_256, github_event=x_github_event,
+                                                  github_delivery=x_github_delivery)
 
 
 @router.get("/repository-links/{rid}/events")

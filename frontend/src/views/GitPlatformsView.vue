@@ -45,10 +45,12 @@
         <el-form-item label="服务地址" required>
           <el-input v-model="gitPlatformForm.base_url" :placeholder="gitPlatformUrlPlaceholder(gitPlatformForm.provider)" />
           <small v-if="gitPlatformForm.provider === 'gitlab'">填写 HTTPS 站点根地址，保留部署子路径，省略 /api/v4。本机可用 HTTP 回环地址。</small>
+          <small v-if="gitPlatformForm.provider === 'github'">GitHub.com 填写 https://api.github.com，企业版填写 https://你的域名/api/v3。请勿填写仓库地址。</small>
         </el-form-item>
         <el-form-item label="服务账号访问令牌" required>
           <el-input v-model="gitPlatformForm.access_token" type="password" show-password :placeholder="editingGitPlatformId ? '留空则保留现有令牌' : '输入服务账号访问令牌'" autocomplete="new-password" />
           <small v-if="gitPlatformForm.provider === 'gitlab'">服务账号需能读取目标项目。同步使用 read_api，回写构建状态还需 api 和相应项目权限。</small>
+          <small v-if="gitPlatformForm.provider === 'github'">令牌需有目标仓库的 Contents 和 Pull requests 读取权限。回写检查还需 Commit statuses 写入权限。</small>
         </el-form-item>
         <el-form-item label="启用"><el-switch v-model="gitPlatformForm.enabled" /></el-form-item>
       </el-form>

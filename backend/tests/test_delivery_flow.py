@@ -12,6 +12,7 @@ from app.services.jenkins_service import process_jenkins_jobs
 from test_configured_work_item_review_api import _configured_item, _headers
 from test_jenkins_integration_api import connect, remote, JOB
 from test_gitlab_integration import lab, link as gitlab_link, event as gitlab_event, commit as gitlab_commit
+from test_github_integration import hub, link as github_link, event as github_event, commit as github_commit
 from test_repository_integration import BASE, SHA, OUTSIDE, git_remote, repo_link, signed, push
 
 ENVS = BASE + "/environments"
@@ -29,7 +30,13 @@ def delivery(client, git_remote, remote, request):
         db.get(Project, pid).owner_id = item["reviewer_id"]
         db.commit()
     message = f"TASK-{item['id']} changes"
-    if getattr(request, "param", "gitea") == "gitlab":
+    provider = getattr(request, "param", "gitea")
+    if provider == "github":
+        github = request.getfixturevalue("hub")
+        rid = github_link(client, github, item)
+        github.commits[SHA] = github_commit(SHA, message)
+        assert github_event(client, github, rid, ref="refs/heads/main").status_code == 200
+    elif provider == "gitlab":
         gitlab = request.getfixturevalue("lab")
         rid = gitlab_link(client, gitlab, item)
         gitlab.commits[SHA] = gitlab_commit(SHA, message)
@@ -161,7 +168,7 @@ def test_approval_invalidated_by_reopening_tests_or_artifact_change(client, deli
     assert len(c.remote.posts) == 1
 
 
-@pytest.mark.parametrize("delivery", ["gitea", "gitlab"], indirect=True)
+@pytest.mark.parametrize("delivery", ["gitea", "gitlab", "github"], indirect=True)
 def test_test_to_production_and_rollback_are_traceable_with_distinct_deployment_records(client, delivery):
     c = delivery
     test = environment(client, c, "stage", "test")

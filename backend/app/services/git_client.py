@@ -69,9 +69,10 @@ class GitClient:
         self.headers["Content-Type"] = "application/json"
         self.opener = build_opener(ProxyHandler({}), _NoRedirect())
 
-    def call(self, path, *, params=None, data=None, raw=False, method=None, timeout=5):
+    def call(self, path, *, params=None, data=None, raw=False, method=None, timeout=5, accept=None):
         suffix = "?" + urlencode(params) if params else ""
-        request = Request(self.base + path + suffix, headers=self.headers,
+        headers = {**self.headers, "Accept": accept} if accept else self.headers
+        request = Request(self.base + path + suffix, headers=headers,
                           data=json.dumps(data).encode() if data is not None else None, method=method)
         try:
             with self.opener.open(request, timeout=timeout) as response:
@@ -87,6 +88,8 @@ class GitClient:
                 return result
         except HTTPError as exc:
             exc.close()
+            if exc.code == 429 or (exc.code == 403 and exc.headers.get("X-RateLimit-Remaining") == "0"):
+                raise HTTPException(429, f"{self.label} 请求频率受限，请稍后重试") from None
             if exc.code == 404:
                 raise HTTPException(404, f"{self.label} 仓库或记录不存在，或账号无权访问") from None
             if exc.code in (401, 403):
@@ -97,8 +100,6 @@ class GitClient:
                 raise HTTPException(409, "仓库已存在，请更换名称或选择导入已有仓库") from None
             if exc.code == 409:
                 raise HTTPException(409, f"{self.label} 资源已存在或状态冲突，请刷新后重试") from None
-            if exc.code == 429:
-                raise HTTPException(429, f"{self.label} 请求频率受限，请稍后重试") from None
             if exc.code in (400, 405, 422):
                 raise HTTPException(422, f"{self.label} 拒绝了请求，请检查提交的参数") from None
             raise HTTPException(502, f"{self.label} 请求失败（HTTP {exc.code}），请检查连接和令牌权限") from None
@@ -148,9 +149,10 @@ class GitClient:
 
 def platform_client(connection, **credentials):
     from app.services.gitea_client import GiteaClient
+    from app.services.github_client import GitHubClient
     from app.services.gitlab_client import GitLabClient
 
-    clients = {"gitea": GiteaClient, "gitlab": GitLabClient}
+    clients = {"gitea": GiteaClient, "gitlab": GitLabClient, "github": GitHubClient}
     if not connection or connection.provider not in clients:
-        raise HTTPException(409, "请选择已验证的 Gitea 或 GitLab 连接")
+        raise HTTPException(409, "请选择已验证的 Gitea、GitLab 或 GitHub 连接")
     return clients[connection.provider](connection, **credentials)

@@ -107,7 +107,7 @@ def create_link(db, actor, data):
             db.rollback()
             raise HTTPException(409, f"远端仓库 {remote['full_name']} 已创建，请刷新关联列表，未关联时选择导入已有仓库") from exc
     remote = client.repository(data.remote_id)
-    if client.provider == "gitlab":
+    if client.provider in {"gitlab", "github"}:
         client.verify_code_access(remote["full_name"])
     return _bind_remote(db, actor, connection, data, remote, callback, encrypted, client.username, False)
 
@@ -120,7 +120,7 @@ def _bind_remote(db, actor, connection, data, remote, callback, encrypted, git_u
         raise HTTPException(409, "不能接入已归档仓库")
     if db.query(RepositoryLink.id).filter_by(connection_id=data.connection_id, remote_id=data.remote_id).first():
         raise HTTPException(409, "此远端仓库已有项目关联")
-    if provider == "gitlab":
+    if provider in {"gitlab", "github"}:
         # Background events use the platform credential, never an arbitrary member's OAuth token.
         try:
             service = platform_client(connection)
@@ -129,9 +129,9 @@ def _bind_remote(db, actor, connection, data, remote, callback, encrypted, git_u
         except HTTPException as exc:
             if exc.status_code not in {403, 404}:
                 raise
-            raise HTTPException(409, "GitLab 平台账号无法访问该项目，请先授予其读取仓库权限") from None
+            raise HTTPException(409, "Git 平台服务账号无法访问该项目，请先授予其读取仓库权限") from None
         if service_repo["full_name"] != remote["full_name"]:
-            raise HTTPException(409, "GitLab 项目路径已变化，请刷新后重试")
+            raise HTTPException(409, "Git 仓库路径已变化，请刷新后重试")
     if data.repository_id:
         repo = db.query(DevopsRepository).filter_by(id=data.repository_id, deleted=0).with_for_update().first()
         if not repo or not repo.enabled:
@@ -261,6 +261,16 @@ def sync_commits(db, rid, actor, data):
     record(db, link.project_id, rid, actor, "repository.sync", branch=branch, count=count)
     db.commit()
     return {"count": count}
+
+
+def github_actions_runs(db, rid, actor, head_sha, page):
+    link = require_link(db, rid, actor)
+    if db.get(DevopsRepository, rid).provider != "github":
+        raise HTTPException(422, "此仓库未接入 GitHub")
+    sha = check_sha(head_sha)
+    if not db.query(DevopsCommit.id).filter_by(repository_id=rid, provider="github", commit_sha=sha, deleted=0).first():
+        raise HTTPException(404, "请先同步此 GitHub 仓库的提交")
+    return remote_for(db, link).workflow_runs(link.full_name, sha, page)
 
 
 def fetch_diff(db, actor, commit_id):

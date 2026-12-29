@@ -4,7 +4,7 @@
 
 ## 第一次接入
 
-1. 在 **DevOps → Git → 仓库管理** 登记仓库。接收推送时，填入 Gitea 或 GitLab 中的数字仓库 ID。这个 ID 与 SDLC 项目编号分开使用。
+1. 在 **DevOps → Git → 仓库管理** 导入 Gitea、GitLab 或 GitHub 仓库，并关联 SDLC 项目。选择已有登记时，请核对远端仓库 ID 和地址。远端仓库 ID 与 SDLC 项目编号分开使用。
 2. 在 Jenkins 中为服务账号生成 API Token。账号需要读取 Jenkins 和目标 Job 的权限。执行构建还需要目标 Job 的构建权限。
 3. 进入 **DevOps → Jenkins → 连接管理 → 添加连接**，填写服务地址、用户名和 API Token，点击 **保存并验证**。Jenkins 与 SDLC 后端在同一台机器上时可填写 `http://127.0.0.1:8081`。远程连接使用 HTTPS，地址中保留服务路径。
 4. 连接状态变为 **已连接** 后，点击 **关联 Job**。选择已有的 Jenkins Job、SDLC 项目和 Git 仓库，确认 Job 实际检出的仓库与所选仓库一致。先保留 **仅手动**，确认 Job 的默认参数和部署目标安全后再触发。
@@ -21,7 +21,7 @@
 
 自动构建要求 Jenkins Job 定义字符串参数 `COMMIT_SHA`，并在检出步骤使用这个完整 SHA。可再定义 `BRANCH_NAME` 接收分支名。分支规则支持 `main`、`feature/*` 等写法。一次推送含多条提交时，逐条判断。相同 Job、触发方式和提交的重复事件只入队一次。
 
-**已关联项目的仓库**请使用「Git → 仓库管理 → Webhook」给出的专属路径 `/api/v1/devops/repositories/{rid}/webhook`。GitLab 用户可按 [GitLab 接入和验收步骤](devops-gitlab.md) 安装推送和合并请求事件。
+**已关联项目的仓库**请使用「Git → 仓库管理 → Webhook」给出的专属路径 `/api/v1/devops/repositories/{rid}/webhook`。安装推送和合并请求事件请参阅 [GitLab 接入步骤](devops-gitlab.md) 或 [GitHub 接入步骤](devops-github.md)。GitHub 仅支持专属回调。
 
 下表仅适用于未关联项目的旧接入。配置 JSON 格式的推送事件，使用 Git 服务能访问的 SDLC 后端地址，加上下表路径。两端填写相同的 Webhook 密钥，至少 8 个字符。请单独生成此密钥，与 Jenkins API Token 分开保管。
 

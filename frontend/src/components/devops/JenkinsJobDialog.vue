@@ -45,6 +45,7 @@
         <small>星号 * 匹配任意字符。分支规则只适用于自动构建。</small>
       </el-form-item>
       <el-alert v-if="managed && form.trigger_mode !== 'manual'" title="使用仓库管理中配置的 Webhook，无需重复设置密钥。" type="info" :closable="false" />
+      <el-alert v-else-if="repository?.provider === 'github' && form.trigger_mode === 'push'" title="请先在仓库管理中关联 GitHub 仓库与项目，并安装仓库专属 Webhook。" type="warning" :closable="false" />
       <el-form-item v-else-if="form.trigger_mode === 'push' || (form.trigger_mode === 'approved' && webhookPath)"
                     label="Webhook 密钥" prop="webhook_token"
                     :rules="form.trigger_mode === 'push' && !job?.has_webhook_token ? required('请设置与 Git 平台一致的密钥') : []">
@@ -88,13 +89,15 @@ const editor = ref(null)
 const loading = ref(false)
 const saving = ref(false)
 const remoteJobs = ref([])
-const managed = computed(() => props.repositories.find(item => item.id === form.repository_id)?.link)
+const repository = computed(() => props.repositories.find(item => item.id === form.repository_id))
+const managed = computed(() => repository.value?.link)
 watch(managed, link => { if (link && !props.job) form.project_id = link.project_id })
 watch(() => form.project_id, id => {
   if (!props.job && managed.value && managed.value.project_id !== id) form.repository_id = undefined
 })
 const webhookPath = computed(() => {
-  const repo = props.repositories.find(item => item.id === form.repository_id)
+  const repo = repository.value
+  if (managed.value) return managed.value.webhook_path
   return repo?.external_project_id && ['gitea', 'gitlab'].includes(repo.provider) ? `/api/v1/devops/${repo.provider}/webhook` : ''
 })
 const required = message => [{ required: true, message, trigger: 'change' }]
@@ -121,7 +124,7 @@ async function save() {
   saving.value = true
   try {
     const { enabled, trigger_mode, branch_pattern, webhook_token } = form
-    if (trigger_mode === 'push' && !webhookPath.value) return ElMessage.warning('请先在仓库管理中配置远端仓库 ID')
+    if (trigger_mode === 'push' && !webhookPath.value) return ElMessage.warning('请先在仓库管理中关联项目和远端仓库')
     const options = { enabled, trigger_mode, branch_pattern: branch_pattern || '*' }
     if (trigger_mode !== 'manual' && !managed.value && webhookPath.value && webhook_token) {
       if (webhook_token.length < 8) return ElMessage.warning('Webhook 密钥至少需要 8 个字符')

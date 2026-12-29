@@ -64,20 +64,22 @@
              :show-close="!saving" :close-on-press-escape="!saving" align-center @closed="secret = ''">
     <el-form label-position="top" :disabled="saving" class="access-form" @submit.prevent>
       <template v-if="creating || mode === 'link'">
-        <el-alert v-if="!connections.length" type="warning" :closable="false" title="请在「我的 Git 账号」绑定对应的 Gitea 或 GitLab 账号，并确认管理员已验证平台连接" />
+        <el-alert v-if="!connections.length" type="warning" :closable="false" title="请在「我的 Git 账号」绑定对应的 Gitea、GitLab 或 GitHub 账号，并确认管理员已验证平台连接" />
         <el-form-item label="Git 平台连接" required>
-          <el-select v-model="form.connection_id" @change="creating ? draft.organization = '' : browse(1)">
+          <el-select v-model="form.connection_id" @change="changeConnection">
             <el-option v-for="c in connections" :key="c.id" :value="c.id" :label="providerName(c.provider) + ' · ' + c.name + ' · ' + c.authenticated_username" />
           </el-select>
           <small v-if="isGitLab">GitLab 服务账号需要能访问项目。私有项目请先确认服务账号已加入对应群组。</small>
+          <small v-if="isGitHub">个人账号和服务账号都需要读取仓库的权限。组织仓库请确认已批准 OAuth 应用。</small>
         </el-form-item>
         <template v-if="creating">
           <el-form-item label="仓库名称" required>
             <el-input v-model.trim="draft.name" maxlength="100" placeholder="例如 order-service" />
           </el-form-item>
           <el-form-item :label="isGitLab ? '群组路径（选填）' : '组织（选填）'">
-            <el-input v-model.trim="draft.organization" :maxlength="isGitLab ? 148 : 40" :placeholder="'留空则创建到连接账号 ' + account + ' 下'" />
+            <el-input v-model.trim="draft.organization" :maxlength="isGitLab ? 148 : isGitHub ? 39 : 40" :placeholder="'留空则创建到连接账号 ' + account + ' 下'" />
             <small v-if="isGitLab">填写完整路径，例如 team/qa。请确认你有权在此群组创建项目。</small>
+            <small v-if="isGitHub">填写组织登录名，例如 factory，省略仓库名和斜杠。</small>
           </el-form-item>
           <el-form-item label="仓库描述">
             <el-input v-model.trim="draft.description" maxlength="255" placeholder="选填" />
@@ -118,6 +120,7 @@
             {{ install ? '接收推送和合并请求事件。' : '本次只关联项目，可稍后安装。' }}
           </div>
           <div v-if="install && !advanced" class="hook-note endpoint">回调根地址　{{ callback }}</div>
+          <small v-if="needsPublicHook">GitHub.com 无法向本机地址投递。可先只关联项目，或勾选安装并在高级设置中填写公网 HTTPS 地址。</small>
           <div v-if="advanced" class="advanced">
             <el-form-item v-if="install" :label="platformLabel + ' 可访问的 SDLC 根地址'" required>
               <el-input v-model.trim="callback" maxlength="600" placeholder="https://sdlc.example.com" />
@@ -149,7 +152,8 @@
           <el-input v-model.trim="callback" :disabled="!admin || selected.link.installed" />
         </el-form-item>
         <el-form-item label="Webhook 地址"><code>{{ callback.replace(/\/+$/, '') + selected.link.webhook_path }}</code></el-form-item>
-        <p v-if="!selected.link.installed && isGitLab">自动安装需要 GitLab Maintainer 或更高权限。手动配置时选择 Push events 和 Merge request events，在 Secret Token 中填写相同密钥。</p>
+        <p v-if="!selected.link.installed && isGitHub">自动安装需要仓库管理权限。手动配置时选 application/json，勾选 Pushes 和 Pull requests，在 Secret 填写相同密钥。</p>
+        <p v-else-if="!selected.link.installed && isGitLab">自动安装需要 GitLab Maintainer 或更高权限。手动配置时选择 Push events 和 Merge request events，在 Secret Token 中填写相同密钥。</p>
         <p v-else-if="!selected.link.installed">安装时自动使用已保存的密钥。手动配置时，请在 Gitea 选择 JSON，勾选推送与合并请求，并填写相同的密钥。</p>
         <el-alert v-else :title="'已安装 Webhook，请在 ' + platformLabel + ' 查看投递日志'" type="success" :closable="false" />
         <p class="muted">最近收到事件 {{ fmt(selected.link.last_event_at) }} · 最近同步 {{ fmt(selected.link.last_sync_at) }}</p>
@@ -193,7 +197,7 @@ import { repositoryEvents, retryEvent, configureRepository, createRemoteReposito
 import { generateWebhookSecret, linkPayload } from '../../utils/repositoryWebhook'
 import { showActionError } from '../../utils/actionFeedback'
 import { repositoryIdentity } from './repositoryIdentity'
-import { supportsOAuth } from '../../utils/gitPlatforms'
+import { githubNeedsPublicWebhook, supportsOAuth } from '../../utils/gitPlatforms'
 
 const policyDialog = ref(null)
 const props = defineProps({ repositories: Array, platforms: Array, links: Array, admin: Boolean, providerName: Function })
@@ -215,10 +219,14 @@ const connection = computed(() => connections.value.find(c => c.id === form.conn
 const account = computed(() => connection.value?.authenticated_username || '')
 const provider = computed(() => selected.value?.provider || selected.value?.link?.provider || connection.value?.provider)
 const isGitLab = computed(() => provider.value === 'gitlab')
+const isGitHub = computed(() => provider.value === 'github')
 const platformLabel = computed(() => provider.value ? props.providerName(provider.value) : 'Git 平台')
 const draft = reactive({})
 const branch = ref('')
 const callback = ref('')
+const needsPublicHook = computed(() => githubNeedsPublicWebhook(
+  selected.value?.link ? props.platforms.find(p => p.id === selected.value.link.connection_id) : connection.value,
+  callback.value))
 const secret = ref('')
 const install = ref(true)
 const advanced = ref(false)
@@ -263,6 +271,11 @@ async function retry(row) {
 }
 const fmt = val => val ? val.slice(0, 16).replace('T', ' ') : '暂无'
 let request = 0
+function changeConnection() {
+  if (needsPublicHook.value) install.value = false
+  if (creating.value) draft.organization = ''
+  else if (form.connection_id) browse(1)
+}
 async function browse(num) {
   const id = ++request
   loading.value = true
@@ -296,7 +309,7 @@ async function open(action, row = null) {
   Object.assign(draft, { name: '', organization: '', description: '', private: true })
   Object.assign(form, { repository_id: row?.id, remote_id: undefined, project_id: undefined,
     connection_id: connections.value[0]?.id })
-  if (!creating.value && form.connection_id) browse(1)
+  changeConnection()
   try { projects.value = (await fetchProjects()).data }
   catch (error) { showActionError(error, '加载项目失败') }
 }
@@ -326,12 +339,17 @@ function rotate() {
   })
 }
 function save() {
+  if (needsPublicHook.value && (mode.value === 'hook' || (install.value && (creating.value || mode.value === 'link')))) {
+    advanced.value = true
+    return ElMessage.warning('请填写 GitHub.com 可访问的公网 HTTPS 回调根地址')
+  }
   if (creating.value || mode.value === 'link') {
     if (!form.project_id || !form.connection_id) return ElMessage.warning('请选择平台连接和项目')
     if (!creating.value && !form.remote_id) return ElMessage.warning('请选择远端仓库')
     const validName = /^[A-Za-z0-9_-][A-Za-z0-9_.-]*$/
     if (creating.value && !validName.test(draft.name)) return ElMessage.warning('仓库名称可用字母、数字、下划线、短横线和点，不能以点开头')
     if (creating.value && draft.organization) {
+      if (isGitHub.value && !/^[A-Za-z0-9_-]{1,39}$/.test(draft.organization)) return ElMessage.warning('请填写 GitHub 组织登录名')
       const groups = isGitLab.value ? draft.organization.split('/') : [draft.organization]
       if (!groups.every(part => validName.test(part))) return ElMessage.warning('请填写有效的组织名称或群组路径')
     }

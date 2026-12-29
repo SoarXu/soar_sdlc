@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 from app.core.security import SecretConfigurationError, decrypt_secret, encrypt_secret
 from app.models.devops import DevopsGitPlatformConnection, GitAccount, GitOAuthConfig, GitOAuthState
 from app.services.git_client import _NoRedirect
+from app.services.github_client import github_urls
 from app.views.devops_view import DevopsGitPlatformConnectionCreate
 
 
@@ -35,7 +36,7 @@ def create_connection(db: Session, payload: DevopsGitPlatformConnectionCreate) -
     connection = DevopsGitPlatformConnection(
         name=payload.name.strip(),
         provider=payload.provider,
-        base_url=_normalize_base_url(payload.base_url),
+        base_url=_normalize_base_url(payload.base_url, payload.provider),
         access_token_encrypted=_encrypt_access_token(payload.access_token),
         enabled=payload.enabled,
         connection_status="pending",
@@ -90,11 +91,13 @@ def update_connection(db: Session, connection_id: int, payload) -> dict:
         connection.provider = changes["provider"]
         verification_invalidated = True
     if "base_url" in changes and changes["base_url"] is not None:
-        base_url = _normalize_base_url(changes["base_url"])
+        base_url = _normalize_base_url(changes["base_url"], connection.provider)
         if base_url != connection.base_url:
             _check_unbound(db, connection_id)
             connection.base_url = base_url
             verification_invalidated = True
+    if verification_invalidated and connection.provider == "github":
+        connection.base_url = github_urls(connection.base_url)[0]
     if verification_invalidated:
         clear_bindings(db, connection_id)
         connection.access_token_encrypted = None
@@ -132,7 +135,8 @@ def _fetch_authenticated_username(connection: DevopsGitPlatformConnection, *, op
     except (InvalidToken, SecretConfigurationError):
         raise GitPlatformConnectionError("Stored Git token cannot be decrypted") from None
     profile_path, headers, username_field = _provider_request_details(connection.provider, token)
-    request = Request(f"{connection.base_url.rstrip('/')}{profile_path}", headers=headers)
+    root = github_urls(connection.base_url)[0] if connection.provider == "github" else connection.base_url.rstrip("/")
+    request = Request(f"{root}{profile_path}", headers=headers)
     try:
         with (opener or urlopen)(request, timeout=10) as response:
             payload = json.loads(response.read().decode("utf-8"))
@@ -176,8 +180,10 @@ def _get_connection(db: Session, connection_id: int) -> DevopsGitPlatformConnect
     return connection
 
 
-def _normalize_base_url(value: str) -> str:
+def _normalize_base_url(value: str, provider: str | None = None) -> str:
     base_url = value.strip().rstrip("/")
+    if provider == "github":
+        return github_urls(base_url)[0]
     parsed = urlparse(base_url)
     if parsed.scheme not in {"http", "https"} or not parsed.netloc or parsed.username or parsed.password:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Git platform URL must be an absolute HTTP(S) URL")

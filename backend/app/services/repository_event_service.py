@@ -74,8 +74,30 @@ def _gitlab_payload(payload, header, link, repo):
     return "push", clean
 
 
+def _github_payload(payload, event, link, repo):
+    source = payload.get("repository")
+    if (not isinstance(source, dict) or type(source.get("id")) is not int or source["id"] != link.remote_id
+            or source.get("full_name") != link.full_name
+            or (source.get("html_url") or "").rstrip("/") != repo.repository_url.rstrip("/")):
+        raise HTTPException(403, "GitHub 仓库身份不匹配")
+    if event == "pull_request":
+        return _extract(payload, event)
+    if event != "push" or payload.get("deleted"):
+        return None
+    clean = _extract(payload, event)
+    if not clean:
+        return None
+    count = len(clean["commits"])
+    if payload.get("size", count) != count or (count and clean["after"] not in {c["id"] for c in clean["commits"]}):
+        raise HTTPException(422, "GitHub 推送范围不完整，请按分支分批同步")
+    # Only keep identifiers in the queue. Read the author, message and parents from GitHub.
+    clean["commits"] = [{"id": c["id"]} for c in clean["commits"]]
+    return clean
+
+
 def receive_event(db, rid, payload, raw, signature, event, delivery, tasks, *,
-                  gitlab_token=None, gitlab_event=None, gitlab_delivery=None):
+                  gitlab_token=None, gitlab_event=None, gitlab_delivery=None,
+                  github_signature=None, github_event=None, github_delivery=None):
     if len(raw) > 4_194_304:
         raise HTTPException(413, "事件过大，请通过仓库管理分批同步")
     link = find_link(db, rid)
@@ -83,7 +105,15 @@ def receive_event(db, rid, payload, raw, signature, event, delivery, tasks, *,
     if not repo:
         raise HTTPException(403, "无法验证仓库回调")
     try:
-        if repo.provider == "gitlab":
+        if repo.provider == "github":
+            expected = "sha256=" + hmac.digest(_secret(link).encode(), raw, "sha256").hex()
+            if not github_signature or not hmac.compare_digest(expected.encode(), github_signature.encode()):
+                raise HTTPException(403, "GitHub Webhook 签名校验失败")
+            if not github_event or not github_delivery:
+                raise HTTPException(422, "缺少 GitHub 事件类型或投递编号")
+            event, delivery = github_event, github_delivery
+            clean = _github_payload(payload, event, link, repo)
+        elif repo.provider == "gitlab":
             if not gitlab_token or not hmac.compare_digest(_secret(link).encode(), gitlab_token.encode()):
                 raise HTTPException(403, "GitLab Webhook 密钥验证失败")
             event, clean = _gitlab_payload(payload, gitlab_event, link, repo)
@@ -131,7 +161,8 @@ def _apply(db, row):
         return 1
     branch, head = data["branch"], data["after"]
     jobs = {r.job_id for r in db.query(JenkinsBinding.job_id).filter_by(project_id=link.project_id, trigger_mode="push")}
-    commits = client.push_commits(link.full_name, data) if client.provider == "gitlab" else list(data["commits"])
+    commits = (client.push_commits(link.full_name, data) if client.provider in {"gitlab", "github"}
+               else list(data["commits"]))
     if head and not any((c.get("id") or c.get("sha")) == head for c in commits):
         tip = client.commit(link.full_name, head)
         if tip.get("sha") != head:

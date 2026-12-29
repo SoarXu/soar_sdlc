@@ -147,9 +147,11 @@ def _apply_settings(db, job, binding, payload, metadata, repo):
     if payload.trigger_mode != "manual" and "COMMIT_SHA" not in job_parameters(metadata):
         raise HTTPException(422, "自动构建需要 Jenkins Job 定义字符串参数 COMMIT_SHA，用于检出指定提交")
     if payload.trigger_mode == "push" or (payload.trigger_mode == "approved" and payload.webhook_token):
-        if repo.provider not in {"gitea", "gitlab"} or not (repo.external_project_id or "").strip():
-            raise HTTPException(422, "请在仓库管理中配置 Gitea 或 GitLab 的远端仓库 ID")
         linked = find_link(db, repo.id)
+        if repo.provider == "github" and not linked:
+            raise HTTPException(422, "请先在仓库管理中将 GitHub 仓库关联到项目，安装仓库专属 Webhook")
+        if repo.provider not in {"gitea", "gitlab", "github"} or not (repo.external_project_id or "").strip():
+            raise HTTPException(422, "请在仓库管理中配置 Git 平台的远端仓库 ID")
         if linked:
             binding.webhook_token_encrypted = None
         elif payload.webhook_token:

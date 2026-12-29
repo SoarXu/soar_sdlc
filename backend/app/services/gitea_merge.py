@@ -103,7 +103,8 @@ def verified_merge_only(client, link, item, *, pull=None):
         if not _matches_pull(link, sha, pull):
             return False
         head = check_sha(pull["head"]["sha"])
-        base = check_sha(pull["merge_base"])
+        base = (client.merge_base(path, first, head) if getattr(client, "provider", None) == "github"
+                else check_sha(pull["merge_base"]))
         if sha in {head, first, second} or first == second:
             return False
         if first == base:

@@ -1,6 +1,7 @@
 <template>
   <el-dialog v-model="visible" :title="defaults.label + ' OAuth 授权'" width="min(540px, 94vw)" @closed="form.client_secret = ''">
-    <p>在 <a :href="defaults.applications" target="_blank" rel="noopener noreferrer">{{ defaults.label }} 应用设置</a> 创建机密 OAuth2 应用，填写下方回调地址，再将应用凭据填回此处。</p>
+    <p>在 <a :href="defaults.applications" target="_blank" rel="noopener noreferrer">{{ defaults.label }} 应用设置</a>
+      {{ defaults.label === 'GitHub' ? '选择 OAuth Apps → New OAuth App' : '创建机密 OAuth2 应用' }}，填写下方回调地址，再将应用凭据填回此处。</p>
     <el-form label-position="top" :disabled="saving" @submit.prevent>
       <el-form-item label="回调地址">
         <el-input v-model="form.redirect_uri" readonly @focus="$event.target.select()" />
@@ -11,7 +12,9 @@
                   :placeholder="configured ? '留空保留原密钥，更换 ID 时必须重新填写' : 'Client Secret'" />
       </el-form-item>
       <el-form-item label="申请范围（以空格分隔）" required><el-input v-model.trim="form.scope" /></el-form-item>
-      <el-alert v-if="defaults.label === 'GitLab'" type="info" :closable="false"
+      <el-alert v-if="defaults.label === 'GitHub'" type="info" :closable="false"
+                title="repo 范围可读写个人账号有权访问的公开及私有仓库。组织可能要求管理员批准应用或完成单点登录。" />
+      <el-alert v-else-if="defaults.label === 'GitLab'" type="info" :closable="false"
                 title="GitLab 应用请勾选 api。个人授权用于建仓、分支、合并请求和安装 Webhook，实际操作受项目角色与分支保护限制。" />
       <el-alert v-else type="warning" :closable="false" title="部分 Gitea 版本无法按范围限制仓库权限。请核对实际授权内容，并按项目分配 Git 权限。" />
     </el-form>

@@ -10,7 +10,7 @@
     </template>
     <el-empty v-if="!commits.length" description="暂无提交记录" />
     <el-table v-else :data="commits" stripe>
-      <el-table-column label="Commit" width="150">
+      <el-table-column label="提交编号" width="150">
         <template #default="{ row }">
           <el-button link type="primary" @click="openDiff(row)">{{ row.short_sha || row.commit_sha }}</el-button>
         </template>
@@ -21,7 +21,7 @@
       <el-table-column label="提交时间" width="180"><template #default="{ row }">{{ formatDateTime(row.committed_at) }}</template></el-table-column>
     </el-table>
 
-    <el-dialog v-model="diffDialogVisible" title="Code Review Diff" width="920px">
+    <el-dialog v-model="diffDialogVisible" title="代码差异" width="920px">
       <div v-if="selectedCommit" class="commit-summary">
         <strong>{{ selectedCommit.short_sha || selectedCommit.commit_sha }}</strong>
         <span>{{ selectedCommit.title || selectedCommit.message }}</span>

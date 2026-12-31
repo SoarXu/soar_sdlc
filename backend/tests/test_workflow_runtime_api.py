@@ -1677,7 +1677,8 @@ def test_runtime_routes_bug_type_to_target_status_and_records_resolution(
         f"/api/v1/workflow-runtime/bug/{bug['id']}/transition",
         json={
             "action_key": "confirm_bug_type",
-            "payload": {"selected_values": {"bug_type": bug_type}},
+            "payload": {"selected_values": {"bug_type": bug_type},
+                        **({"remark": "已核对分类依据，请测试复核"} if expected_status == "待验证" else {})},
         },
         headers={"Authorization": f"Bearer {developer_token}"},
     )
@@ -1690,6 +1691,7 @@ def test_runtime_routes_bug_type_to_target_status_and_records_resolution(
     assert history[-1]["to_state_id"] == executed.json()["resolved_target_state_id"]
     assert history[-1]["selected_values"]["bug_type"] == bug_type
     assert history[-1]["selected_values"]["is_real_bug"] is is_real_bug
+    assert history[-1]["selected_values"]["direct_to_verification"] is (expected_status == "待验证")
     detail = client.get(f"/api/v1/bugs/{bug['id']}").json()
     assert detail["bug_type"] == bug_type
     assert detail["status_name"] == expected_status
@@ -1728,8 +1730,11 @@ def test_review_workflow_lists_actions_and_routes_bug_type_without_bypassing_rep
     assert "submit_verification" not in {item["action_key"] for item in actions}
     confirm = next(item for item in actions if item["action_key"] == "confirm_bug_type")
     assert set(confirm["allowed_target_state_ids"]) == {repair_id, verify_id}
+    payload = {"bug_type": bug_type}
+    if bug_type == "duplicate_issue":
+        payload["remark"] = "与已登记的问题重复，请核对原单"
     executed = client.post(f"/api/v1/workflow-runtime/bug/{bug['id']}/transition", headers=headers,
-                           json={"transition_id": confirm["transition_id"], "payload": {"bug_type": bug_type}})
+                           json={"transition_id": confirm["transition_id"], "payload": payload})
     assert executed.status_code == 200, executed.text
     assert executed.json()["resolved_target_state_id"] == (repair_id if bug_type == "code_issue" else verify_id)
 
@@ -1849,6 +1854,8 @@ def test_bug_routing_modes_reject_forged_targets_and_audit_reclassification(clie
     assert operation["override_reason"] == "keep repair active"
     assert operation["selected_values"]["old_bug_type"] == "code_issue"
     assert operation["selected_values"]["new_bug_type"] == "duplicate_issue"
+    assert operation["selected_values"]["direct_to_verification"] is False
+    assert operation["selected_values"]["classification_note"] == "duplicate evidence needs repair"
     assert operation["selected_values"]["old_status"] == "修复中"
     assert operation["selected_values"]["default_target_status"] == "待验证"
     assert operation["selected_values"]["resolved_target_status"] == "修复中"

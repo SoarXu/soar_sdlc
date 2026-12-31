@@ -87,6 +87,10 @@ SUPPORTED_VALIDATOR_TYPES = {
 }
 SUPPORTED_AUTOMATION_TYPES = {"notification", "system_action"}
 TRANSITION_LOCK_RETRY_LIMIT = 3
+BUG_CLASSIFICATION_ACTIONS = {"confirm_bug_type", "reclassify_bug_type"}
+BUG_CLASSIFICATION_NOTE_LIMIT = 1000
+
+
 def list_available_transitions(
     db: Session,
     object_type: str,
@@ -416,17 +420,17 @@ def _execute_transition(
     )
     default_target_status = default_target_state.status_name
     resolved_target_status = resolved_target_state.status_name
-    if object_type == "bug" and transition.action_key == "reclassify_bug_type":
-        if not (request.payload.get("reason") or "").strip():
-            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Reclassification reason is required")
+    if object_type == "bug" and transition.action_key in BUG_CLASSIFICATION_ACTIONS:
+        direct = resolved_target_state.id in _bug_verification_state_ids(db, transition.definition_id)
+        note = _classification_note(request.payload, transition.action_key, direct)
         selected_values.update(
-            {
-                "old_bug_type": getattr(item, "bug_type", None),
-                "new_bug_type": selected_values.get("bug_type"),
-                "old_status": from_status,
-                "default_target_status": default_target_status,
-                "resolved_target_status": resolved_target_status,
-            }
+            old_bug_type=item.bug_type,
+            new_bug_type=selected_values.get("bug_type"),
+            old_status=from_status,
+            default_target_status=default_target_status,
+            resolved_target_status=resolved_target_status,
+            direct_to_verification=direct,
+            classification_note=note,
         )
     _apply_domain_payload(db, object_type, item, transition, request, actor, selected_values)
     handler_routing = None
@@ -1124,8 +1128,29 @@ def _transition_read(db: Session, item, transition: WorkflowTransition, actor: U
     condition_config = transition.condition_config or {}
     routes = condition_config.get("routes") or {}
     allowed_target_state_ids = sorted({int(value) for value in routes.values()}) if routes else []
+    dictionary_targets = {}
     if condition_config.get("route_dictionary") == "bug_type":
-        allowed_target_state_ids = sorted(set(_bug_dictionary_target_state_ids(db, transition.definition_id).values()))
+        dictionary_targets = _bug_dictionary_target_state_ids(db, transition.definition_id)
+        allowed_target_state_ids = sorted(set(dictionary_targets.values()))
+    if object_type == "bug" and transition.action_key in BUG_CLASSIFICATION_ACTIONS:
+        form_config["verification_state_ids"] = sorted(_bug_verification_state_ids(db, transition.definition_id))
+        for field in fields:
+            if field.get("field") == "bug_type" and field.get("type") == "select":
+                for option in field.get("options", []):
+                    option["target_state_id"] = (
+                        dictionary_targets[option["is_real_bug"]] if dictionary_targets
+                        else routes.get(option["value"], transition.to_state_id)
+                    )
+        # Include workflows saved before the note field was introduced.
+        if transition.action_key == "confirm_bug_type" and not any(
+            field.get("field") in {"remark", "reason"} for field in fields
+        ):
+            fields.append({
+                "field": "remark", "label": "判定说明", "type": "textarea", "rows": 3,
+                "required": False, "max_length": BUG_CLASSIFICATION_NOTE_LIMIT,
+                "placeholder": "请说明判断依据，方便测试人员复核",
+            })
+            form_config["fields"] = fields
     allowed_target_states = (
         db.query(WorkflowState)
         .filter(WorkflowState.id.in_(allowed_target_state_ids))
@@ -1684,11 +1709,30 @@ def _state_for_id(db: Session, definition_id: int, state_id: int) -> WorkflowSta
     return state_record
 
 
-def _bug_dictionary_target_state_ids(db: Session, definition_id: int) -> dict[bool | None, int]:
-    def load_targets():
-        # Repair is a state role; submission may be disabled or moved behind Code Review.
-        repair = state_for_role(db, definition_id, "active_work")
-        verification_ids = {
+def _classification_note(payload: dict, action: str, direct: bool) -> str | None:
+    # Store the human explanation separately from automatic handler changes in the log.
+    for key in ("remark", "reason"):
+        value = payload.get(key)
+        if value is not None:
+            if not isinstance(value, str) or len(value.strip()) > BUG_CLASSIFICATION_NOTE_LIMIT:
+                raise HTTPException(status_code=422, detail=f"判定说明须为不超过 {BUG_CLASSIFICATION_NOTE_LIMIT} 字的文本")
+            payload[key] = value.strip() or None
+    reason = payload.get("reason")
+    if action == "reclassify_bug_type" and not reason:
+        raise HTTPException(status_code=422, detail="Reclassification reason is required")
+    note = reason if action == "reclassify_bug_type" else payload.get("remark") or reason
+    if direct and not note:
+        raise HTTPException(status_code=422, detail="直接进入验证时，请填写跳过代码评审的判定说明")
+    # The existing reason column is limited to 64 characters. Keep longer explanations intact.
+    if reason and len(reason) > 64:
+        payload["remark"] = _append_remark(payload.get("remark"), reason)
+        payload["reason"] = None
+    return note
+
+
+def _bug_verification_state_ids(db: Session, definition_id: int) -> set[int]:
+    def load_ids():
+        return {
             state_id for (state_id,) in db.query(WorkflowState.id).join(
                 WorkflowTransition, WorkflowTransition.from_state_id == WorkflowState.id,
             ).filter(
@@ -1699,6 +1743,15 @@ def _bug_dictionary_target_state_ids(db: Session, definition_id: int) -> dict[bo
                 WorkflowTransition.enabled.is_(True),
             )
         }
+
+    return cached_runtime_value(db, "bug_verification_states", definition_id, load_ids)
+
+
+def _bug_dictionary_target_state_ids(db: Session, definition_id: int) -> dict[bool | None, int]:
+    def load_targets():
+        # Repair is a state role; submission may be disabled or moved behind Code Review.
+        repair = state_for_role(db, definition_id, "active_work")
+        verification_ids = _bug_verification_state_ids(db, definition_id)
         if len(verification_ids) != 1 or repair.id in verification_ids:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
@@ -1708,7 +1761,7 @@ def _bug_dictionary_target_state_ids(db: Session, definition_id: int) -> dict[bo
                     "definition_id": definition_id,
                 },
             )
-        verification_id = verification_ids.pop()
+        verification_id = next(iter(verification_ids))
         # Environment/requirement issues deliberately have an undecided
         # classification. Like non-bugs, they go to verification, not repair.
         return {True: repair.id, False: verification_id, None: verification_id}
@@ -1728,7 +1781,7 @@ def _apply_domain_payload(
     payload = request.payload or {}
     if object_type == "requirement" and transition.action_key == "defer":
         _defer_requirement_links(db, item, payload, actor)
-    if object_type == "bug" and transition.action_key in {"confirm_bug_type", "reclassify_bug_type"}:
+    if object_type == "bug" and transition.action_key in BUG_CLASSIFICATION_ACTIONS:
         bug_type = selected_values.get("bug_type")
         if not bug_type:
             raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="bug_type is required")

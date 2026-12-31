@@ -6,7 +6,7 @@ from sqlalchemy import text
 from app.core.security import create_access_token, get_password_hash
 from app.db.session import SessionLocal
 from app.models.project_member import ProjectMember
-from app.models.role import Role, UserRole
+from app.models.role import RoleCapability
 from app.models.user import User
 from app.services.default_workflow_template_service import graph_for_object_type
 
@@ -35,12 +35,6 @@ def _create_user(full_name: str) -> tuple[int, str]:
         )
         db.add(user)
         db.flush()
-        role = db.query(Role).filter(Role.role_key == "developer").first()
-        if not role:
-            role = Role(role_key="developer", role_name="Developer", enabled=True, is_system=True)
-            db.add(role)
-            db.flush()
-        db.add(UserRole(user_id=user.id, role_id=role.id))
         db.commit()
         return user.id, create_access_token(user.username)
     finally:
@@ -52,7 +46,8 @@ def _create_owned_bug(client: TestClient) -> tuple[dict, str]:
     user_id, token = _create_user("Bug Type Handler")
     db = SessionLocal()
     try:
-        db.add(ProjectMember(project_id=project["id"], user_id=user_id, project_role="developer"))
+        role = db.query(RoleCapability).filter_by(capability="developer").one()
+        db.add(ProjectMember(project_id=project["id"], user_id=user_id, role_id=role.role_id))
         db.commit()
     finally:
         db.close()
@@ -99,6 +94,8 @@ def test_confirm_bug_type_action_uses_dictionary_options_and_records_metadata(cl
     assert executed.status_code == 200
     history = client.get(f"/api/v1/bugs/{bug['id']}/status-operations").json()
     assert history[-1]["selected_values"]["is_real_bug"] is True
+    assert history[-1]["selected_values"]["direct_to_verification"] is False
+    assert history[-1]["selected_values"]["classification_note"] is None
     assert history[-1]["selected_values"]["dictionary_default_target_state_id"] == executed.json()["default_target_state_id"]
 
 
@@ -133,3 +130,55 @@ def test_disabled_bug_type_is_hidden_and_rejected_by_runtime(client: TestClient)
             db.commit()
         finally:
             db.close()
+
+
+def test_direct_verification_requires_a_note_and_records_the_decision(client: TestClient):
+    bug, token = _create_owned_bug(client)
+    tester_id, tester_token = _create_user("Bug Verifier")
+    with SessionLocal() as db:
+        tester_role = db.query(RoleCapability).filter_by(capability="tester").one()
+        db.add(ProjectMember(project_id=bug["project_id"], user_id=tester_id, role_id=tester_role.role_id))
+        db.commit()
+    headers = {"Authorization": f"Bearer {token}"}
+    path = f"/api/v1/workflow-runtime/bug/{bug['id']}"
+    history_url = f"/api/v1/bugs/{bug['id']}/status-operations"
+    actions = client.get(f"{path}/transitions", headers=headers).json()
+    action = next(row for row in actions if row["action_key"] == "confirm_bug_type")
+    before = client.get(history_url, headers=headers).json()
+    for value in (None, "   \n", "a" * 1001, ["not text"]):
+        result = client.post(f"{path}/transition", headers=headers, json={
+            "transition_id": action["transition_id"],
+            "payload": {"bug_type": "environment_issue", "remark": value},
+            "selected_values": {"direct_to_verification": False, "classification_note": "forged"},
+        })
+        assert result.status_code == 422, result.text
+        assert "判定说明" in result.text
+    assert client.get(history_url, headers=headers).json() == before
+    assert client.get(f"/api/v1/bugs/{bug['id']}").json()["current_state_id"] == bug["current_state_id"]
+
+    fields = action["form_config"]["fields"]
+    assert [f["field"] for f in fields].count("remark") == 1
+    choices = {o["value"]: o for o in next(f for f in fields if f["field"] == "bug_type")["options"]}
+    verify_ids = action["form_config"]["verification_state_ids"]
+    assert choices["environment_issue"]["target_state_id"] in verify_ids
+    assert choices["code_issue"]["target_state_id"] not in verify_ids
+    note = "已核对测试环境配置，修正后请重新验证。\n" + "复测步骤。" * 18
+    result = client.post(f"{path}/transition", headers=headers, json={
+        "transition_id": action["transition_id"],
+        "payload": {"bug_type": "environment_issue", "remark": "  " + note + "  "},
+        "selected_values": {"direct_to_verification": False, "classification_note": "forged"},
+    })
+    assert result.status_code == 200, result.text
+    assert result.json()["current_state_id"] in verify_ids
+    response = client.get(history_url, headers={"Authorization": f"Bearer {tester_token}"})
+    assert response.status_code == 200
+    history = response.json()
+    assert len(history) == len(before) + 1
+    record = history[-1]
+    assert record["action"] == "confirm_bug_type"
+    assert record["actor_name"] == "Bug Type Handler"
+    assert record["from_state_name"] == "修复中" and record["to_state_name"] == "待验证"
+    assert record["selected_values"]["bug_type_name"] == "环境问题"
+    assert record["selected_values"]["direct_to_verification"] is True
+    assert record["selected_values"]["classification_note"] == note
+    assert record["selected_values"]["old_bug_type"] == bug["bug_type"]

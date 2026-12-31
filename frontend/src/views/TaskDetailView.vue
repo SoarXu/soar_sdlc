@@ -66,7 +66,7 @@
         <el-descriptions-item label="负责人">{{ userLabel(users, task.owner_id) }}</el-descriptions-item>
         <el-descriptions-item label="任务分支">{{ taskBranchLabel(task.task_type) }}</el-descriptions-item>
         <el-descriptions-item label="优先级">{{ priorityLabel(task.priority) }}</el-descriptions-item>
-        <el-descriptions-item label="状态">{{ task.status_name || '-' }}</el-descriptions-item>
+        <el-descriptions-item label="状态">{{ workItemStateName(task.status_name) }}</el-descriptions-item>
         <el-descriptions-item label="截止日期">{{ task.due_date || '-' }}</el-descriptions-item>
       </el-descriptions>
 
@@ -88,7 +88,7 @@
               <template #default="{ row }"><router-link class="table-link" :to="`/tasks/${row.id}`">{{ row.title }}</router-link></template>
             </el-table-column>
             <el-table-column label="当前处理人" width="150"><template #default="{ row }">{{ userLabel(users, row.owner_id) }}</template></el-table-column>
-            <el-table-column prop="status_name" label="状态" width="120" />
+            <el-table-column label="状态" width="120"><template #default="{ row }">{{ workItemStateName(row.status_name) }}</template></el-table-column>
             <el-table-column label="迭代" width="180"><template #default="{ row }">{{ iterationLabel(row.iteration_id) }}</template></el-table-column>
           </el-table>
           <el-empty v-else-if="!childTasksLoading" description="暂无子任务" :image-size="56" />
@@ -137,7 +137,7 @@
           <div v-for="(item, index) in taskHistory" :key="item.key" class="project-history-entry">
             <div class="project-history-line">
               <span class="project-history-index">{{ index + 1 }}</span>
-              <span>{{ formatDateTime(item.time) }}，由 {{ item.actor }} {{ item.actionLabel }}。</span>
+              <span>{{ formatDateTime(item.time) }}，由 {{ item.actor }} {{ item.actionName }}。</span>
               <button
                 v-if="item.type === 'audit'"
                 class="project-history-toggle"
@@ -149,15 +149,17 @@
             </div>
             <div v-if="item.type === 'audit' && expandedHistory[item.key]" class="project-history-detail">
               <p v-for="change in item.changes" :key="change.field">
-                修改了 <strong>{{ taskFieldLabel(change.field) }}</strong>，旧值为 "{{ displayHistoryValue(change.field, change.oldValue) }}"，新值为 "{{ displayHistoryValue(change.field, change.newValue) }}"。
+                <template v-if="item.isCreation"><strong>{{ taskFieldLabel(change.field) }}</strong>：{{ displayHistoryValue(change.field, change.newValue) }}</template>
+                <template v-else>修改了 <strong>{{ taskFieldLabel(change.field) }}</strong>，旧值为 "{{ displayHistoryValue(change.field, change.oldValue) }}"，新值为 "{{ displayHistoryValue(change.field, change.newValue) }}"。</template>
               </p>
             </div>
             <div v-if="item.type === 'status'" class="project-history-detail">
               <div class="status-history-meta">
-                {{ item.fromStateName || '-' }} → {{ item.toStateName || '-' }}
+                {{ item.fromName }} → {{ item.toName }}
                 <template v-if="item.reason"> · 原因：{{ item.reason }}</template>
               </div>
               <p v-if="item.remark">{{ item.remark }}</p>
+              <div v-if="item.ownerChange">处理人变更：{{ item.ownerChange }}</div>
             </div>
           </div>
         </div>
@@ -184,6 +186,7 @@ import WorkflowActionButtons from '../components/WorkflowActionButtons.vue'
 import { useHistoryAnchor } from '../utils/useHistoryAnchor'
 import { labelById, priorityLabel, userLabel } from '../utils/referenceLabels'
 import { formatAuditValue } from '../utils/auditHistoryLabels'
+import { workItemHistory, workItemStateName } from '../utils/workItemHistory'
 import { deriveTaskBranch, TASK_BRANCH_OPTIONS, taskBranchLabel } from '../utils/taskBranchRules'
 import { canCreateWorkItem, canDeleteWorkItem, currentUserFromStorage } from '../utils/permissions'
 import { showActionError } from '../utils/actionFeedback'
@@ -225,42 +228,21 @@ const canCreateChildTask = computed(() => (
   && task.value.state_category !== 'terminal'
   && canCreateWorkItem(taskProject.value, currentUser.value, projectMembers.value)
 ))
-const taskHistory = computed(() => {
-  const statusItems = statusOperations.value.map((item) => ({
-    key: `status-${item.id}`,
-    type: 'status',
-    time: item.effective_time || item.create_time,
-    actor: item.actor_name || '系统',
-    actionLabel: operationActionLabel(item.action),
-    fromStateName: item.from_state_name,
-    toStateName: item.to_state_name,
-    reason: item.reason,
-    remark: item.remark
-  }))
-  const auditItems = auditLogs.value.map((item) => ({
-    key: `audit-${item.id}`,
-    type: 'audit',
-    time: item.create_time,
-    actor: item.actor_name || '系统',
-    actionLabel: '编辑',
-    changes: Object.keys(item.after_data || {}).map((field) => ({
-      field,
-      oldValue: item.before_data?.[field],
-      newValue: item.after_data?.[field]
-    }))
-  }))
-  return [...statusItems, ...auditItems].sort((a, b) => new Date(a.time) - new Date(b.time))
-})
+const taskHistory = computed(() => workItemHistory('task', statusOperations.value, auditLogs.value, users.value))
 
 function optionLabel(options, value) { return options.find((option) => option.value === value)?.label || value || '-' }
 function iterationLabel(iterationId) { return iterations.value.find((item) => item.id === iterationId)?.name || (iterationId ? `迭代 #${iterationId}` : '未关联迭代') }
-function operationActionLabel(value) { return optionLabel([{ label: '激活', value: 'activate' }, { label: '关闭', value: 'close' }], value) }
 function toggleHistory(key) { expandedHistory[key] = !expandedHistory[key] }
 function formatDateTime(value) { return value ? new Date(value).toLocaleString('zh-CN', { hour12: false }) : '-' }
 function displayHistoryValue(field, value) {
+  if (field === 'status' || field === 'status_name') return workItemStateName(value)
+  if (field === 'task_type') return taskBranchLabel(value)
+  if (field === 'priority') return priorityLabel(value)
+  if (['inherited_owner_id', 'final_owner_id', 'creator_id'].includes(field)) return userLabel(users.value, value)
   return formatAuditValue(field, value, {
     users: users.value,
     projects: projects.value,
+    iterations: iterations.value,
     requirements: requirements.value
   })
 }
@@ -270,6 +252,14 @@ function taskFieldLabel(field) {
     { label: '来源项目', value: 'source_project_id' },
     { label: '关联需求', value: 'requirement_id' },
     { label: '任务标题', value: 'title' },
+    { label: '迭代', value: 'iteration_id' },
+    { label: '任务类型', value: 'task_type' },
+    { label: '创建人', value: 'creator_id' },
+    { label: '原负责人', value: 'inherited_owner_id' },
+    { label: '最终负责人', value: 'final_owner_id' },
+    { label: '是否改派', value: 'owner_overridden' },
+    { label: '改派原因', value: 'override_reason' },
+    { label: '状态', value: 'status_name' },
     { label: '优先级', value: 'priority' },
     { label: '负责人', value: 'owner_id' },
     { label: '截止日期', value: 'due_date' },

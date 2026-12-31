@@ -113,6 +113,9 @@
             :maxlength="field.max_length"
             :placeholder="field.placeholder || ''"
           />
+          <div v-if="field.field === 'bug_type' && classification.direct" class="verification-hint" role="status">
+            将直接进入「{{ classification.targetName }}」，不经过代码评审。请填写判定依据，方便测试人员复核。
+          </div>
         </el-form-item>
 
         <el-form-item v-if="needsTargetStateSelection" label="目标状态">
@@ -217,6 +220,7 @@ import { executeWorkflowTransition, fetchWorkflowTransitions } from '../api/work
 import { fetchUsers } from '../api/users'
 import { createWorkItemComment } from '../api/workItemComments'
 import { showActionError } from '../utils/actionFeedback'
+import { classificationForm } from '../utils/bugClassification'
 import { fetchDevopsCommits, repositoryLinks, submitWorkItemReview } from '../api/devops'
 import { workbenchReviewScope } from './devops/reviewSubmission'
 import ReviewCommitPicker from './devops/ReviewCommitPicker.vue'
@@ -270,7 +274,8 @@ const listSplit = computed(() => splitListActions(reviewAwareActions.value, prop
 const primaryActions = computed(() => listSplit.value.primaryActions)
 const moreActions = computed(() => listSplit.value.moreActions)
 const visibleActions = computed(() => [...primaryActions.value, ...moreActions.value])
-const formFields = computed(() => activeAction.value?.form_config?.fields || [])
+const classification = computed(() => classificationForm(activeAction.value, formPayload.bug_type, selectedTargetStateId.value))
+const formFields = computed(() => classification.value.fields)
 const isCommentAction = computed(() => workflowCommandType(activeAction.value) === 'add_information')
 const noActiveTargetIteration = computed(() => {
   const field = formFields.value.find((item) => item.field === 'target_iteration_id')
@@ -526,7 +531,8 @@ function validatePayload() {
   for (const field of formFields.value) {
     if (!field.required) continue
     const value = formPayload[field.field]
-    if (value === null || value === undefined || value === '') {
+    const blankNote = classification.value.direct && typeof value === 'string' && !value.trim()
+    if (value === null || value === undefined || value === '' || blankNote) {
       ElMessage.warning(`请填写${field.label || field.field}`)
       return false
     }
@@ -639,6 +645,14 @@ onMounted(loadTransitions)
 
 .workflow-primary-actions {
   gap: var(--workflow-action-gap, 4px);
+}
+
+.verification-hint {
+  width: 100%;
+  margin-top: 6px;
+  color: var(--el-color-warning-dark-2);
+  font-size: 13px;
+  line-height: 1.6;
 }
 
 .workflow-blocker-filter {

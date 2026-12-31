@@ -7,7 +7,7 @@ from app.db.session import SessionLocal
 from app.models.audit_log import AuditLog
 from app.models.project_member import ProjectMember
 from app.models.relation import ObjectRelation
-from app.models.role import Role, UserRole
+from app.models.role import RoleCapability
 from app.models.task import Task
 from app.models.requirement import Requirement
 from app.models.iteration import Iteration
@@ -24,16 +24,10 @@ def _create_user(full_name: str, role_key: str | None = None) -> tuple[int, str]
             full_name=full_name,
             password_hash=get_password_hash("User123456"),
             is_active=True,
+            is_system_admin=role_key == "system_admin",
         )
         db.add(user)
         db.flush()
-        if role_key:
-            role = db.query(Role).filter(Role.role_key == role_key).first()
-            if not role:
-                role = Role(role_key=role_key, role_name=role_key, enabled=True, is_system=True)
-                db.add(role)
-                db.flush()
-            db.add(UserRole(user_id=user.id, role_id=role.id))
         db.commit()
         return user.id, create_access_token(user.username)
     finally:
@@ -47,7 +41,7 @@ def _add_member(project_id: int, user_id: int, project_role: str) -> None:
             ProjectMember(
                 project_id=project_id,
                 user_id=user_id,
-                project_role=project_role,
+                role_id=db.query(RoleCapability).filter_by(capability=project_role).one().role_id,
                 is_workbench_participant=True,
             )
         )
@@ -62,8 +56,12 @@ def _auth(token: str) -> dict[str, str]:
 
 def _set_task_status(db, task_id: int, status: str) -> None:
     task = db.query(Task).filter(Task.id == task_id).one()
+    if status == "in_processing":
+        task.current_state_id = db.query(WorkflowState.id).filter_by(
+            definition_id=task.workflow_definition_id, state_role="active_work",
+        ).one().id
+        return
     action_key = {
-        "in_processing": "claim",
         "completed": "complete",
         "canceled": "cancel",
     }[status]
@@ -132,8 +130,8 @@ def test_linked_task_creation_supports_all_sources_and_records_relation_and_audi
         data = response.json()
         assert data["task_type"] == expected_type
         assert data["owner_id"] == handler_id
-        assert data["status_name"]
-        assert data["state_category"] == "start"
+        assert data["status_name"] == "待开始"
+        assert data["state_category"] == "normal"
         assert data["creator_id"] == handler_id
         assert data["source_relations"] == [
             {"source_type": source_type, "source_id": source_id, "relation_type": "linked_task"}
@@ -339,22 +337,24 @@ def test_bug_close_checks_every_linked_task_without_mutating_blockers(client: Te
         db.close()
     classified = client.post(
         f"/api/v1/workflow-runtime/bug/{bug['id']}/transition",
-        json={"action_key": "confirm_bug_type", "payload": {"selected_values": {"bug_type": "design_as_intended"}}},
+        json={"action_key": "confirm_bug_type", "payload": {
+            "selected_values": {"bug_type": "design_as_intended"}, "remark": "行为符合已确认的需求，请复核",
+        }},
         headers=_auth(handler_token),
     )
     assert classified.status_code == 200
     assert classified.json()["status_name"] == "待验证"
+    # Classification hands the bug to the verifier (the project owner in this fixture).
+    assert classified.json()["owner_id"] != handler_id
     verified = client.post(
         f"/api/v1/workflow-runtime/bug/{bug['id']}/transition",
         json={"action_key": "verification_passed"},
-        headers=_auth(handler_token),
     )
     assert verified.status_code == 200
 
     blocked = client.post(
         f"/api/v1/workflow-runtime/bug/{bug['id']}/transition",
         json={"action_key": "close"},
-        headers=_auth(handler_token),
     )
     assert blocked.status_code == 400
     assert blocked.json()["detail"]["code"] == "BUG_LINKED_TASKS_UNFINISHED"
@@ -370,7 +370,6 @@ def test_bug_close_checks_every_linked_task_without_mutating_blockers(client: Te
     closed = client.post(
         f"/api/v1/workflow-runtime/bug/{bug['id']}/transition",
         json={"action_key": "close"},
-        headers=_auth(handler_token),
     )
     assert closed.status_code == 200
     detail = client.get(f"/api/v1/bugs/{bug['id']}").json()

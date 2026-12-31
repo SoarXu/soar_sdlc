@@ -41,7 +41,7 @@
         <el-descriptions-item label="负责人">{{ userLabel(users, requirement.owner_id) }}</el-descriptions-item>
         <el-descriptions-item label="提出人">{{ requirement.proposer || '-' }}</el-descriptions-item>
         <el-descriptions-item label="优先级"><RequirementPriorityBadge :value="requirement.priority" /></el-descriptions-item>
-        <el-descriptions-item label="状态">{{ requirement.status_name || '-' }}</el-descriptions-item>
+        <el-descriptions-item label="状态">{{ workItemStateName(requirement.status_name) }}</el-descriptions-item>
         <el-descriptions-item label="类型">{{ requirement.requirement_type || '-' }}</el-descriptions-item>
         <el-descriptions-item label="来源项目">{{ labelById(projects, requirement.source_project_id) }}</el-descriptions-item>
       </el-descriptions>
@@ -80,7 +80,7 @@
         </el-table-column>
         <el-table-column label="任务分支" width="120"><template #default="{ row }">{{ taskBranchLabel(row.task_type) }}</template></el-table-column>
         <el-table-column label="负责人" width="140"><template #default="{ row }">{{ userLabel(users, row.owner_id) }}</template></el-table-column>
-        <el-table-column prop="status" label="状态" width="120" />
+        <el-table-column label="状态" width="120"><template #default="{ row }">{{ workItemStateName(row.status_name || row.status) }}</template></el-table-column>
       </el-table>
     </el-card>
 
@@ -187,7 +187,7 @@
           <div v-for="(item, index) in requirementHistory" :key="item.key" class="project-history-entry">
             <div class="project-history-line">
               <span class="project-history-index">{{ index + 1 }}</span>
-              <span>{{ formatDateTime(item.time) }}，由 {{ item.actor }} {{ item.actionLabel }}。</span>
+              <span>{{ formatDateTime(item.time) }}，由 {{ item.actor }} {{ item.actionName }}。</span>
               <button
                 v-if="item.type === 'audit'"
                 class="project-history-toggle"
@@ -204,10 +204,11 @@
             </div>
             <div v-if="item.type === 'status'" class="project-history-detail">
               <div class="status-history-meta">
-                {{ item.fromStateName || '-' }} → {{ item.toStateName || '-' }}
+                {{ item.fromName }} → {{ item.toName }}
                 <template v-if="item.reason"> · 原因：{{ item.reason }}</template>
               </div>
               <p v-if="item.remark">{{ item.remark }}</p>
+              <div v-if="item.ownerChange">处理人变更：{{ item.ownerChange }}</div>
             </div>
           </div>
         </div>
@@ -236,8 +237,9 @@ import RichTextPasteEditor from '../components/RichTextPasteEditor.vue'
 import WatchToggleButton from '../components/WatchToggleButton.vue'
 import WorkItemCommentPanel from '../components/WorkItemCommentPanel.vue'
 import WorkflowActionButtons from '../components/WorkflowActionButtons.vue'
-import { labelById, userLabel } from '../utils/referenceLabels'
+import { labelById, priorityLabel, userLabel } from '../utils/referenceLabels'
 import { formatAuditValue } from '../utils/auditHistoryLabels'
+import { workItemHistory, workItemStateName } from '../utils/workItemHistory'
 import { taskBranchLabel } from '../utils/taskBranchRules'
 import { DEFAULT_BUG_TYPE_KEY } from '../utils/bugTypeOptions'
 import { useBugTypes } from '../utils/useBugTypes'
@@ -282,42 +284,7 @@ const relatedTasks = computed(() => (
     ? requirement.value.linked_tasks
     : tasks.value.filter((item) => item.requirement_id === requirementId.value)
 ))
-const requirementHistory = computed(() => {
-  const statusItems = statusOperations.value.map((item) => ({
-    key: `status-${item.id}`,
-    type: 'status',
-    time: item.effective_time || item.create_time,
-    actor: item.actor_name || '系统',
-    actionLabel: operationActionLabel(item.action),
-    fromStateName: item.from_state_name,
-    toStateName: item.to_state_name,
-    reason: item.reason,
-    remark: item.remark
-  }))
-  const auditItems = auditLogs.value.map((item) => ({
-    key: `audit-${item.id}`,
-    type: 'audit',
-    time: item.create_time,
-    actor: item.actor_name || '系统',
-    actionLabel: '编辑',
-    changes: Object.keys(item.after_data || {}).map((field) => ({
-      field,
-      oldValue: item.before_data?.[field],
-      newValue: item.after_data?.[field]
-    }))
-  }))
-  return [...statusItems, ...auditItems].sort((a, b) => new Date(a.time) - new Date(b.time))
-})
-const operationActionOptions = [
-  { label: '认领', value: 'claim' },
-  { label: '指派', value: 'assign' },
-  { label: '转交', value: 'transfer' },
-  { label: '完成', value: 'complete' },
-  { label: '提交确认', value: 'submit_confirmation' },
-  { label: '确认完成', value: 'confirm' },
-  { label: '取消', value: 'cancel' },
-  { label: '重新激活', value: 'reactivate' }
-]
+const requirementHistory = computed(() => workItemHistory('requirement', statusOperations.value, auditLogs.value, users.value))
 const requirementTypeOptions = ['功能', '接口', '性能', '安全', '体验', '改进', '其他']
 const requirementPriorityOptions = [
   { label: '1级', value: '1' },
@@ -359,7 +326,6 @@ const priorityLevelOptions = [
 ]
 
 function optionLabel(options, value) { return options.find((option) => option.value === value)?.label || value || '-' }
-function operationActionLabel(value) { return optionLabel(operationActionOptions, value) }
 function executionResultLabel(value) { return optionLabel(executionResultOptions, value) }
 function formatDateTime(value) {
   if (!value) return ''
@@ -367,6 +333,8 @@ function formatDateTime(value) {
 }
 function toggleHistory(key) { expandedHistory[key] = !expandedHistory[key] }
 function displayHistoryValue(field, value) {
+  if (field === 'status' || field === 'status_name') return workItemStateName(value)
+  if (field === 'priority') return priorityLabel(value)
   return formatAuditValue(field, value, {
     users: users.value,
     projects: projects.value,
@@ -379,6 +347,8 @@ function requirementFieldLabel(field) {
     { label: '来源项目', value: 'source_project_id' },
     { label: '迭代', value: 'iteration_id' },
     { label: '需求标题', value: 'title' },
+    { label: '状态', value: 'status' },
+    { label: '状态', value: 'status_name' },
     { label: '需求类型', value: 'requirement_type' },
     { label: '优先级', value: 'priority' },
     { label: '负责人', value: 'owner_id' },

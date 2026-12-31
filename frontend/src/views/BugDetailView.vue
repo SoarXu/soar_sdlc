@@ -53,7 +53,7 @@
         </el-descriptions-item>
         <el-descriptions-item label="负责人">{{ userLabel(users, bug.owner_id) }}</el-descriptions-item>
         <el-descriptions-item label="提出人">{{ bug.proposer || '-' }}</el-descriptions-item>
-        <el-descriptions-item label="状态">{{ bug.status_name || '-' }}</el-descriptions-item>
+        <el-descriptions-item label="状态">{{ workItemStateName(bug.status_name) }}</el-descriptions-item>
         <el-descriptions-item label="Bug 类型">{{ bugTypeLabel(bug.bug_type) }}</el-descriptions-item>
         <el-descriptions-item label="严重程度"><RequirementPriorityBadge :value="bug.severity" /></el-descriptions-item>
         <el-descriptions-item label="优先级"><RequirementPriorityBadge :value="bug.priority" /></el-descriptions-item>
@@ -61,6 +61,12 @@
         <el-descriptions-item label="解决时间">{{ formatDateTime(bug.resolve_time) }}</el-descriptions-item>
         <el-descriptions-item label="验证结果">{{ bug.verify_result || '-' }}</el-descriptions-item>
         <el-descriptions-item label="重新打开次数">{{ bug.reopen_count ?? 0 }}</el-descriptions-item>
+        <el-descriptions-item v-if="verificationDecision" label="判定说明" :span="3">
+          <div class="classification-context">
+            {{ verificationDecision.actor_name || '系统' }} 判定为「{{ verificationDecision.classification.typeName }}」，跳过代码评审，直接进入「{{ workItemStateName(bug.status_name) }}」。
+          </div>
+          <div class="classification-note">{{ verificationDecision.classification.note || '当时未填写判定说明' }}</div>
+        </el-descriptions-item>
       </el-descriptions>
 
       <div class="detail-sections">
@@ -84,12 +90,12 @@
       <template #header>迭代轨迹</template>
       <el-table :data="bug.iteration_history" stripe border>
         <el-table-column prop="iteration_name" label="迭代" min-width="180" />
-        <el-table-column prop="enter_reason" label="进入原因" width="130" />
+        <el-table-column label="进入原因" width="150"><template #default="{ row }">{{ iterationReasonName(row.enter_reason) }}</template></el-table-column>
         <el-table-column label="进入时间" width="180">
           <template #default="{ row }">{{ formatDateTime(row.entered_at) }}</template>
         </el-table-column>
-        <el-table-column prop="status_name_at_leave" label="离开时状态" width="130" />
-        <el-table-column prop="leave_reason" label="离开原因" width="130" />
+        <el-table-column label="离开时状态" width="130"><template #default="{ row }">{{ workItemStateName(row.status_name_at_leave) }}</template></el-table-column>
+        <el-table-column label="离开原因" width="130"><template #default="{ row }">{{ iterationReasonName(row.leave_reason) }}</template></el-table-column>
         <el-table-column label="离开时间" width="180">
           <template #default="{ row }">{{ formatDateTime(row.left_at) }}</template>
         </el-table-column>
@@ -117,7 +123,7 @@
         </el-table-column>
         <el-table-column label="任务分支" width="130"><template #default="{ row }">{{ taskBranchLabel(row.task_type) }}</template></el-table-column>
         <el-table-column label="处理人" width="140"><template #default="{ row }">{{ userLabel(users, row.owner_id) }}</template></el-table-column>
-        <el-table-column prop="status" label="状态" width="130" />
+        <el-table-column label="状态" width="130"><template #default="{ row }">{{ workItemStateName(row.status_name || row.status) }}</template></el-table-column>
       </el-table>
     </el-card>
 
@@ -196,14 +202,23 @@
           <div v-for="(item, index) in history" :key="item.id" class="project-history-entry">
             <div class="project-history-line">
               <span class="project-history-index">{{ history.length - index }}</span>
-              <span>{{ formatDateTime(item.effective_time || item.create_time) }}，由 {{ item.actor_name || '系统' }} {{ actionLabel(item.action) }}。</span>
+              <span>{{ formatDateTime(item.effective_time || item.create_time) }}，由 {{ item.actor_name || '系统' }} {{ item.actionName }}。</span>
             </div>
             <div class="project-history-detail">
               <div class="status-history-meta">
-                {{ item.from_state_name || '-' }} → {{ item.to_state_name || '-' }}
-                <template v-if="item.reason"> · 原因：{{ item.reason }}</template>
+                {{ item.fromName }} → {{ item.toName }}
+                <template v-if="item.classification?.direct"> · 跳过代码评审，直接验证</template>
+                <template v-if="!item.classification && item.reason"> · 原因：{{ item.reason }}</template>
               </div>
-              <p v-if="item.remark">{{ item.remark }}</p>
+              <template v-if="item.classification">
+                <div>Bug 类型：<template v-if="item.classification.oldTypeName">{{ item.classification.oldTypeName }} → </template>{{ item.classification.typeName }}</div>
+                <div v-if="item.classification.note || item.classification.direct" class="classification-note">判定说明：{{ item.classification.note || '当时未填写判定说明' }}</div>
+                <div v-if="item.override_reason" class="classification-note">覆盖原因：{{ item.override_reason }}</div>
+                <div v-if="item.delegate_reason" class="classification-note">代处理原因：{{ item.delegate_reason }}</div>
+              </template>
+              <p v-else-if="item.remark">{{ item.remark }}</p>
+              <div v-if="item.ownerChange">处理人变更：{{ item.ownerChange }}</div>
+              <div v-else-if="item.classification && item.next_owner_name">后续处理人：{{ item.next_owner_name }}</div>
             </div>
           </div>
         </div>
@@ -238,6 +253,8 @@ import { labelById, userLabel } from '../utils/referenceLabels'
 import { taskBranchLabel } from '../utils/taskBranchRules'
 import { bugIterationOptions, includeSelectedIterationOption } from '../utils/bugIterations'
 import { DEFAULT_BUG_TYPE_KEY } from '../utils/bugTypeOptions'
+import { classificationRecord, currentVerification } from '../utils/bugClassification'
+import { iterationReasonName, workItemHistoryItem, workItemStateName } from '../utils/workItemHistory'
 import { useBugTypes } from '../utils/useBugTypes'
 import { safeExecutionActualHtml, updateExecutionActual, safeExecutionCellHtml, testCaseExecutionRows } from '../utils/testCaseRichText'
 
@@ -249,7 +266,11 @@ const { scrollToHistory } = useHistoryAnchor(route, loading)
 const saving = ref(false)
 const editing = ref(false)
 const bug = ref({})
-const history = ref([])
+const operations = ref([])
+const history = computed(() => operations.value.map(item => ({
+  ...workItemHistoryItem(item, users.value, 'bug'), classification: classificationRecord(item, bugTypeLabel)
+})))
+const verificationDecision = computed(() => currentVerification(bug.value, history.value))
 const projects = ref([])
 const iterations = ref([])
 const requirements = ref([])
@@ -299,15 +320,6 @@ const priorityLevelOptions = [
   { label: '4级', value: '4' },
   { label: '5级', value: '5' }
 ]
-const actionOptions = [
-  { label: '退回打开', value: 'return_reopen' },
-  { label: '确认', value: 'confirm' },
-  { label: '开始修复', value: 'start_fixing' },
-  { label: '解决', value: 'resolve' },
-  { label: '激活', value: 'activate' },
-  { label: '挂起', value: 'suspend' },
-  { label: '关闭', value: 'close' }
-]
 const executionResultOptions = [
   { label: '忽略', value: 'ignored' },
   { label: '通过', value: 'passed' },
@@ -319,7 +331,6 @@ function optionLabel(options, value) {
   const option = options.find((item) => item.value === value)
   return option?.label || value || '-'
 }
-function actionLabel(value) { return optionLabel(actionOptions, value) }
 function resolutionLabel(value) { return resolutionOptions.includes(value) ? value : value || '-' }
 function executionResultLabel(value) { return optionLabel(executionResultOptions, value) }
 function formatDateTime(value) { return value ? new Date(value).toLocaleString('zh-CN', { hour12: false }) : '-' }
@@ -474,7 +485,7 @@ async function loadData() {
       fetchUsers()
     ])
     bug.value = bugRes.data
-    history.value = [...historyRes.data].reverse()
+    operations.value = [...historyRes.data].reverse()
     validationContext.value = validationRes.data
     projects.value = projectRes.data
     iterations.value = iterationRes.data
@@ -492,3 +503,15 @@ async function loadData() {
 
 onMounted(loadData)
 </script>
+
+<style scoped>
+.classification-context {
+  color: var(--el-text-color-secondary);
+  font-size: 13px;
+}
+
+.classification-note {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+</style>

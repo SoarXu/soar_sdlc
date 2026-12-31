@@ -7,7 +7,7 @@
       </router-link>
     </div>
     <el-alert v-if="error" type="error" :title="error" :closable="false" />
-    <template v-else-if="admin">
+    <template v-else>
       <el-tabs v-model="scope">
         <el-tab-pane label="Agent 服务" name="service"><AgentCatalog v-if="scope === 'service'" kind="service" /></el-tab-pane>
         <el-tab-pane label="模型配置" name="model"><AgentCatalog v-if="scope === 'model'" kind="model" /></el-tab-pane>
@@ -32,26 +32,20 @@
 import { onMounted, ref } from 'vue'
 import { ArrowLeft } from '@element-plus/icons-vue'
 import { fetchProjects } from '../api/projects'
-import { devopsCapabilities } from '../api/devops'
 import AgentPolicy from '../components/AgentPolicy.vue'
 
 import AgentCatalog from '../components/AgentCatalog.vue'
 const scope = ref(new URLSearchParams(location.search).has('project') ? 'project' : 'service')
 const projects = ref([]), projectId = ref(null)
-const admin = ref(false), loading = ref(true), error = ref('')
+const loading = ref(true), error = ref('')
 onMounted(async () => {
   try {
-    admin.value = (await devopsCapabilities()).data.can_admin
-    if (!admin.value) {
-      error.value = '仅系统管理员可以配置 Agent'
-      return
-    }
     projects.value = (await fetchProjects()).data
     const selected = Number(new URLSearchParams(location.search).get('project'))
     if (projects.value.some(p => p.id === selected)) projectId.value = selected
     else if (projects.value.length === 1) projectId.value = projects.value[0].id
   } catch {
-    error.value = '无法加载权限或项目列表，请刷新重试'
+    error.value = '无法加载项目列表，请刷新重试'
   } finally {
     loading.value = false
   }

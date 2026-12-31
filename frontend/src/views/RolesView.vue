@@ -12,8 +12,6 @@
       </div>
     </div>
 
-    <el-alert v-if="!isSystemAdmin" class="user-admin-alert" type="info" show-icon :closable="false" title="当前账号不是系统管理员，仅可查看用户和角色信息。" />
-
     <el-tabs v-model="activeTab" class="role-tabs">
       <el-tab-pane label="用户" name="users">
         <el-card shadow="never">
@@ -34,7 +32,11 @@
             <el-table-column v-if="isSystemAdmin" label="操作" width="160" fixed="right">
               <template #default="{ row }">
                 <el-button link type="primary" @click="openEditUser(row)">编辑</el-button>
-                <el-button v-if="row.auth_source !== 'ldap'" link type="primary" @click="resetPassword(row)">重置密码</el-button>
+                <el-button v-if="row.auth_source === 'ldap'" link type="danger"
+                           :disabled="row.id === currentUserId || cancellingId !== null"
+                           :title="row.id === currentUserId ? '不能取消自己账号的同步' : undefined"
+                           :loading="cancellingId === row.id" @click="confirmCancelSync(row)">取消同步</el-button>
+                <el-button v-else link type="primary" @click="resetPassword(row)">重置密码</el-button>
               </template>
             </el-table-column>
           </el-table>
@@ -95,16 +97,17 @@
 
 <script setup>
 import { computed, onMounted, reactive, ref } from 'vue'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { useRouter } from 'vue-router'
 
 import { createRole, deleteRole, fetchRoles, updateRole } from '../api/roles'
-import { createUser, fetchUsers, resetUserPassword, setUserSystemAdmin, updateUser } from '../api/users'
+import { cancelLdapSync, createUser, fetchUsers, resetUserPassword, setUserSystemAdmin, updateUser } from '../api/users'
 import { actionErrorMessage } from '../utils/permissions'
 
 const router = useRouter()
 const loading = ref(false)
 const saving = ref(false)
+const cancellingId = ref(null)
 const activeTab = ref('users')
 const users = ref([])
 const roles = ref([])
@@ -158,6 +161,26 @@ async function setSystemAdmin(row, isSystemAdmin) {
   try { await setUserSystemAdmin(row.id, isSystemAdmin); ElMessage.success('系统管理员权限已更新'); await loadData() } catch (error) { ElMessage.error(actionErrorMessage(error)) }
 }
 async function removeRole(row) { await deleteRole(row.id); await loadData() }
+async function confirmCancelSync(row) {
+  if (row.id === currentUserId.value || cancellingId.value !== null) return
+  try {
+    await ElMessageBox.confirm(
+      `将停止从 AD 同步「${row.full_name}（${row.username}）」并停用其 SDLC 账号。该用户将无法登录，项目关系和历史记录保留，AD 账号不受影响。`,
+      '取消同步并停用账号？',
+      { type: 'warning', confirmButtonText: '取消同步并停用', cancelButtonText: '返回', confirmButtonClass: 'el-button--danger' }
+    )
+    cancellingId.value = row.id
+    await cancelLdapSync(row.id)
+    users.value = users.value.filter(user => user.id !== row.id)
+    ElMessage.success('SDLC 账号已停用，可在 LDAP 集成中重新同步')
+  } catch (error) {
+    if (error !== 'cancel' && error !== 'close' && !error?.sessionExpired) {
+      ElMessage.error(actionErrorMessage(error) || '无法确认取消同步的结果，请刷新用户列表后重试')
+    }
+  } finally {
+    cancellingId.value = null
+  }
+}
 async function resetPassword(row) {
   const { data } = await resetUserPassword(row.id)
   upsertUser(data.user); oneTimePassword.value = data.initial_password; passwordDialogVisible.value = true

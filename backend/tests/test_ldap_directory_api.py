@@ -60,6 +60,8 @@ def test_directory_users_passes_runtime_query_scope_without_saving_config(client
     response = client.get(
         "/api/v1/admin/ldap/directory-users",
         params={
+            "q": "ali",
+            "department": "研发",
             "user_base_dn": "OU=Contractors,DC=example,DC=com",
             "exclude_disabled": False,
             "page_size": 30,
@@ -70,6 +72,12 @@ def test_directory_users_passes_runtime_query_scope_without_saving_config(client
     assert calls[0]["user_base_dn"] == "OU=Contractors,DC=example,DC=com"
     assert calls[0]["exclude_disabled"] is False
     assert calls[0]["page_size"] == 30
+    assert calls[0]["query"] == "ali"
+    assert calls[0]["department"] == "研发"
+    assert client.get("/api/v1/admin/ldap/directory-users").status_code == 200
+    assert calls[1].get("department") is None
+    assert client.get("/api/v1/admin/ldap/directory-users", params={"department": "字" * 101}).status_code == 422
+    assert len(calls) == 2
 
 
 def test_non_admin_cannot_read_ldap_config(client):

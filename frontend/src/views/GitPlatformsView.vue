@@ -1,5 +1,5 @@
 <template>
-  <div v-if="admin" class="page git-workspace">
+  <div class="page git-workspace">
     <section class="page-head">
       <h1>Git 平台</h1>
       <router-link to="/admin">返回后台管理</router-link>
@@ -67,11 +67,7 @@ import GitOAuthSettings from '../components/devops/GitOAuthSettings.vue'
 const oauth = ref(null)
 import { Connection, Edit, Delete } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { devopsCapabilities, createGitPlatform, deleteGitPlatform, fetchGitPlatforms, testGitPlatformConnection, updateGitPlatform } from '../api/devops'
-import { useRouter } from 'vue-router'
-
-const router = useRouter()
-const admin = ref(false)
+import { createGitPlatform, deleteGitPlatform, fetchGitPlatforms, testGitPlatformConnection, updateGitPlatform } from '../api/devops'
 
 const saving = ref(false)
 const gitPlatforms = ref([])
@@ -140,9 +136,5 @@ async function removeGitPlatform(row) {
 async function loadData() {
   gitPlatforms.value = (await fetchGitPlatforms()).data
 }
-onMounted(async () => {
-  admin.value = (await devopsCapabilities()).data.can_admin
-  if (admin.value) await loadData()
-  else await router.replace('/admin')
-})
+onMounted(loadData)
 </script>

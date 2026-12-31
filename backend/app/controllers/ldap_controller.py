@@ -33,6 +33,7 @@ def test_config(db: Session = Depends(get_db), _admin=Depends(require_system_adm
 @router.get("/directory-users", response_model=LdapDirectoryPage)
 def directory_users(
     q: str | None = Query(default=None, max_length=100),
+    department: str | None = Query(default=None, max_length=100),
     cursor: str | None = Query(default=None, max_length=2048),
     page_size: int = Query(default=50, ge=1, le=200),
     user_base_dn: str | None = Query(default=None, max_length=512),
@@ -45,6 +46,7 @@ def directory_users(
         q,
         cursor,
         page_size,
+        department=department,
         user_base_dn=user_base_dn,
         exclude_disabled=exclude_disabled,
     )

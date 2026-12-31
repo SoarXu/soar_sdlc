@@ -194,6 +194,7 @@ def _ensure_ldap_user_identity_schema(engine: Engine) -> None:
     _ensure_column(engine, "users", "ldap_external_id", "ALTER TABLE users ADD COLUMN ldap_external_id VARCHAR(255) NULL")
     _ensure_column(engine, "users", "ldap_dn", "ALTER TABLE users ADD COLUMN ldap_dn VARCHAR(512) NULL")
     _ensure_column(engine, "users", "ldap_last_synced_at", "ALTER TABLE users ADD COLUMN ldap_last_synced_at DATETIME NULL")
+    _ensure_column(engine, "users", "ldap_sync_cancelled_at", "ALTER TABLE users ADD COLUMN ldap_sync_cancelled_at DATETIME NULL")
 
     inspector = inspect(engine)
     columns = {column["name"] for column in inspector.get_columns("users")}

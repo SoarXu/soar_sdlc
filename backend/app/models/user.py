@@ -31,6 +31,7 @@ class User(Base):
     ldap_external_id: Mapped[str | None] = mapped_column(String(255), nullable=True, unique=True)
     ldap_dn: Mapped[str | None] = mapped_column(String(512), nullable=True)
     ldap_last_synced_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    ldap_sync_cancelled_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     is_system_admin: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("0"))
     must_change_password: Mapped[bool] = mapped_column(Boolean, default=False)

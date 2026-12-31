@@ -8,6 +8,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.security import get_password_hash
+from app.models.audit_log import AuditLog
 from app.models.ldap_sync import LdapSyncItem, LdapSyncRun
 from app.models.user import User
 from app.services.ldap_client import LdapConnectionError, LdapQueryError, ldap_client
@@ -19,6 +20,36 @@ class SyncItemError(Exception):
         super().__init__(message)
         self.code = code
         self.message = message
+
+
+def cancel_ldap_sync(db: Session, user_id: int, actor_id: int) -> None:
+    if actor_id == user_id:
+        raise HTTPException(409, detail={"code": "LDAP_CANCEL_SELF", "message": "不能取消自己账号的同步"})
+    user = (
+        db.query(User).filter(User.id == user_id, User.deleted == 0)
+        .populate_existing().with_for_update().first()
+    )
+    if user is None:
+        raise HTTPException(404, detail="用户不存在")
+    if user.auth_source != "ldap" or not user.ldap_external_id:
+        raise HTTPException(409, detail={"code": "LDAP_NOT_LINKED", "message": "该账号未绑定 AD 用户"})
+    if user.ldap_sync_cancelled_at is not None:
+        return
+
+    # Keep the external identity so re-import restores this user and their memberships.
+    _set_sync_enabled(db, user, actor_id, False)
+    db.commit()
+
+
+def _set_sync_enabled(db: Session, user: User, actor_id: int, enabled: bool) -> None:
+    db.add(AuditLog(
+        actor_id=actor_id, action="resume_ldap_sync" if enabled else "cancel_ldap_sync",
+        object_type="user", object_id=user.id,
+        before_data={"is_active": user.is_active, "ldap_sync_enabled": user.ldap_sync_cancelled_at is None},
+        after_data={"is_active": enabled, "ldap_sync_enabled": enabled},
+    ))
+    user.is_active = enabled
+    user.ldap_sync_cancelled_at = None if enabled else _now()
 
 
 def match_directory_user(db: Session, entry: dict) -> dict:
@@ -50,7 +81,9 @@ def match_directory_user(db: Session, entry: dict) -> dict:
         return _matched_result(result, "conflict", None, "LDAP 唯一标识匹配到多个 SDLC 用户")
     if external_matches:
         user = external_matches[0]
-        status = "linked" if entry.get("enabled", True) else "ad_disabled"
+        status = "unlinked" if user.ldap_sync_cancelled_at is not None else "linked"
+        if not entry.get("enabled", True):
+            status = "ad_disabled"
         return _matched_result(result, status, user, None)
 
     employee_matches = [user for user in users if employee_no and user.employee_no == employee_no]
@@ -106,7 +139,7 @@ def sync_selected_users(db: Session, selections, initiated_by_user_id: int) -> d
                 raise SyncItemError("DIRECTORY_USER_NOT_FOUND", "AD 域中未找到所选用户")
             entry = {**entry, "external_id": external_id}
             with db.begin_nested():
-                outcome = _apply_decision(db, entry, selection.decision, selection.user_id)
+                outcome = _apply_decision(db, entry, selection.decision, selection.user_id, actor_id=initiated_by_user_id)
                 db.flush()
         except (LdapConnectionError, LdapQueryError) as error:
             outcome = _failure(external_id, "LDAP_QUERY_FAILED", str(error))
@@ -150,6 +183,7 @@ def sync_bound_users(db: Session, initiated_by_user_id: int | None) -> dict:
             User.deleted == 0,
             User.auth_source == "ldap",
             User.ldap_external_id.is_not(None),
+            User.ldap_sync_cancelled_at.is_(None),
         )
         .order_by(User.id.asc())
         .all()
@@ -182,7 +216,7 @@ def sync_bound_users(db: Session, initiated_by_user_id: int | None) -> dict:
             entry = ldap_client.search_user_by_external_id(config, password, external_id)
             if entry is None:
                 with db.begin_nested():
-                    locked_user = db.query(User).filter(User.id == user.id).with_for_update().one()
+                    locked_user = _lock_bound_user(db, user.id, external_id)
                     locked_user.is_active = False
                     locked_user.ldap_last_synced_at = _now()
                     outcome = _success(external_id, "updated", locked_user)
@@ -299,10 +333,35 @@ def _safe_config_error(error: HTTPException) -> str:
     return "LDAP 配置不可用"
 
 
-def _apply_decision(db: Session, entry: dict, decision: str, user_id: int | None) -> dict:
+def _lock_bound_user(db: Session, user_id: int, external_id: str, *, resuming: bool = False) -> User:
+    # Directory lookups run outside the row lock. Refresh even if the batch has
+    # already loaded this user into SQLAlchemy's identity map.
+    user = (
+        db.query(User).filter(User.id == user_id, User.deleted == 0, User.auth_source == "ldap")
+        .populate_existing().with_for_update().first()
+    )
+    if user is None or normalize_external_id(user.ldap_external_id) != external_id:
+        raise SyncItemError("NOT_LINKED", "AD 用户尚未绑定，不能更新")
+    if (user.ldap_sync_cancelled_at is not None) != resuming:
+        raise SyncItemError("LDAP_SYNC_STATE_CHANGED", "用户同步状态已变化，请刷新目录后重新选择")
+    return user
+
+
+def _apply_decision(
+    db: Session, entry: dict, decision: str, user_id: int | None, *, actor_id: int | None = None,
+) -> dict:
     match = match_directory_user(db, entry)
     external_id = entry["external_id"]
     matched = match.get("matched_user")
+    # Only an explicit import of this exact AD identity may undo a cancellation.
+    # A stale update, a binding to another user or a scheduled sync must not do so.
+    if match["sync_status"] == "unlinked" and matched:
+        if decision != "create" or actor_id is None:
+            raise SyncItemError("LDAP_SYNC_STATE_CHANGED", "用户同步状态已变化，请刷新目录后重新选择")
+        user = _lock_bound_user(db, matched["id"], external_id, resuming=True)
+        _set_sync_enabled(db, user, actor_id, True)
+        _update_user(user, entry)
+        return _success(external_id, "updated", user)
     if decision == "create":
         if not entry.get("enabled", True):
             raise SyncItemError("AD_USER_DISABLED", "AD 用户已禁用，不能创建")
@@ -346,7 +405,7 @@ def _apply_decision(db: Session, entry: dict, decision: str, user_id: int | None
     if decision == "update":
         if not matched or match["sync_status"] not in {"linked", "ad_disabled"}:
             raise SyncItemError("NOT_LINKED", "AD 用户尚未绑定，不能更新")
-        user = db.get(User, matched["id"])
+        user = _lock_bound_user(db, matched["id"], external_id)
         _update_user(user, entry)
         return _success(external_id, "updated", user)
     raise SyncItemError("INVALID_DECISION", "不支持的同步决策")

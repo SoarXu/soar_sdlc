@@ -1,29 +1,27 @@
 import { createRouter, createWebHistory } from 'vue-router'
+import { ElMessage } from 'element-plus'
 
+import { devopsCapabilities } from '../api/devops'
+import { adminRoute, createAdminGuard } from './admin'
 import MainLayout from '../layout/MainLayout.vue'
-import AdminView from '../views/AdminView.vue'
 import BugDetailView from '../views/BugDetailView.vue'
 import BugsView from '../views/BugsView.vue'
 import ChangePasswordView from '../views/ChangePasswordView.vue'
 import DashboardView from '../views/DashboardView.vue'
-import ExceptionRulesView from '../views/ExceptionRulesView.vue'
 import DevopsView from '../views/DevopsView.vue'
 import IterationsView from '../views/IterationsView.vue'
 import IterationDetailView from '../views/IterationDetailView.vue'
 import LoginView from '../views/LoginView.vue'
-import LdapIntegrationView from '../views/LdapIntegrationView.vue'
 import ProgramsView from '../views/ProgramsView.vue'
 import ProjectDetailView from '../views/ProjectDetailView.vue'
 import ProjectsView from '../views/ProjectsView.vue'
 import RequirementDetailView from '../views/RequirementDetailView.vue'
 import RequirementsView from '../views/RequirementsView.vue'
-import RolesView from '../views/RolesView.vue'
 import TaskDetailView from '../views/TaskDetailView.vue'
 import TasksView from '../views/TasksView.vue'
 import TestCaseDetailView from '../views/TestCaseDetailView.vue'
 import TestRunDetailView from '../views/TestRunDetailView.vue'
 import TestsView from '../views/TestsView.vue'
-import WorkflowView from '../views/WorkflowView.vue'
 
 const routes = [
   { path: '/login', name: 'login', component: LoginView },
@@ -33,7 +31,7 @@ const routes = [
     component: MainLayout,
     children: [
       { path: '', name: 'dashboard', component: DashboardView },
-      { path: 'admin', name: 'admin', component: AdminView },
+      adminRoute(import.meta.env.VITE_TEST_AGENT === '1'),
       { path: 'programs', name: 'programs', component: ProgramsView },
       { path: 'projects', name: 'projects', component: ProjectsView },
       {
@@ -57,16 +55,7 @@ const routes = [
       { path: 'tasks', name: 'tasks', component: TasksView },
       { path: 'tests', name: 'tests', component: TestsView },
       { path: 'bugs', name: 'bugs', component: BugsView },
-      { path: 'devops', name: 'devops', component: DevopsView },
-      { path: 'roles', name: 'roles', component: RolesView },
-      { path: 'workflow', name: 'workflow', component: WorkflowView },
-      { path: 'exception-rules', name: 'exception-rules', component: ExceptionRulesView },
-      { path: 'admin/git-platforms', name: 'git-platforms', component: () => import('../views/GitPlatformsView.vue') },
-      ...(import.meta.env.VITE_TEST_AGENT === '1' ? [
-        { path: 'admin/agent', name: 'agent-directory', component: () => import('../views/AgentDirectoryView.vue') },
-        { path: 'admin/agent/testcase', name: 'agent-settings', component: () => import('../views/AgentSettingsView.vue') }
-      ] : []),
-      { path: 'admin/ldap', name: 'ldap-integration', component: LdapIntegrationView }
+      { path: 'devops', name: 'devops', component: DevopsView }
     ]
   }
 ]
@@ -92,5 +81,7 @@ router.beforeEach((to) => {
   }
   return true
 })
+
+router.beforeEach(createAdminGuard(devopsCapabilities, message => ElMessage.warning({ message, grouping: true })))
 
 export default router

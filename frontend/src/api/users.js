@@ -19,3 +19,7 @@ export function setUserSystemAdmin(userId, isSystemAdmin) {
 export function resetUserPassword(userId) {
   return http.post(`/users/${userId}/reset-password`)
 }
+
+export function cancelLdapSync(userId) {
+  return http.post(`/users/${userId}/cancel-ldap-sync`)
+}

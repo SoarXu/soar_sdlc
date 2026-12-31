@@ -1,8 +1,9 @@
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, Depends, Response, status
 from sqlalchemy.orm import Session
 
 from app.core.auth_dependencies import get_current_user, require_system_admin
 from app.db.session import get_db
+from app.services.ldap_sync_service import cancel_ldap_sync
 from app.services.role_service import set_user_system_admin
 from app.services.user_service import create_managed_user, list_users, reset_user_password, update_managed_user
 from app.views.user_view import UserCreate, UserPasswordResponse, UserRead, UserSystemAdminUpdate, UserUpdate
@@ -46,6 +47,16 @@ def patch_user(
 ):
     user = update_managed_user(db, user_id, payload)
     return list_users(db, user_id=user.id)[0]
+
+
+@router.post("/{user_id}/cancel-ldap-sync", status_code=status.HTTP_204_NO_CONTENT)
+def post_cancel_ldap_sync(
+    user_id: int,
+    db: Session = Depends(get_db),
+    admin=Depends(require_system_admin),
+):
+    cancel_ldap_sync(db, user_id, admin.id)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.post("/{user_id}/reset-password", response_model=UserPasswordResponse)

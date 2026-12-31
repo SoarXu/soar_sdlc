@@ -51,6 +51,14 @@ test('directory query controls live above the AD list and apply without saving c
   assert.match(view, /exclude_disabled: appliedDirectoryQuery\.exclude_disabled/)
 })
 
+test('department filter is submitted with the keyword and preserved across directory pages', () => {
+  const toolbar = view.slice(view.indexOf('class="directory-toolbar"'), view.indexOf('<el-table ref="directoryTableRef"'))
+  assert.match(toolbar, /v-model="directoryQuery\.department"[^>]*clearable[^>]*@keyup\.enter="searchDirectory"[^>]*@clear="searchDirectory"/)
+  assert.match(view, /department: directoryQuery\.department\.trim\(\)/)
+  assert.match(view, /department: appliedDirectoryQuery\.department \|\| undefined/)
+  assert.match(view, /function searchDirectory\(\)[\s\S]*?loadDirectory\(\{ reset: true \}\)/)
+})
+
 test('page uses stable responsive workbench layout and ready empty state', () => {
   assert.match(view, /class="ldap-workbench"/)
   assert.match(view, /grid-template-columns:\s*minmax\(0,\s*44fr\) minmax\(0,\s*56fr\)/)
@@ -83,7 +91,10 @@ test('directory table covers selection identity matching and all statuses', () =
     assert.match(view, new RegExp(`${pair[0]}[\\s\\S]*?${pair[1]}`))
   }
   assert.match(view, /selectableDirectoryUser/)
-  assert.match(view, /!\['conflict', 'ad_disabled'\]\.includes\(row\.sync_status\)/)
+  assert.match(view, /\['unlinked', 'match_suggested', 'linked'\]\.includes\(row\.sync_status\)/)
+  assert.doesNotMatch(view, /已取消同步|sync_cancelled/)
+  assert.match(view, /row\.sync_status === 'unlinked' && !row\.matched_user/)
+  assert.match(view, /row\.sync_status === 'unlinked'.*decision: 'create'/)
 })
 
 test('sync status column preserves suggested match and tooltip details', () => {

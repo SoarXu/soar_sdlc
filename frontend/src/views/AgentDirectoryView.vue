@@ -1,11 +1,10 @@
 <template>
-  <section class="admin-overview-page" v-loading="loading">
+  <section class="admin-overview-page">
     <div class="page-head directory-head">
       <h1>Agent 配置</h1>
       <router-link to="/admin" class="back"><el-icon><ArrowLeft /></el-icon>返回后台管理</router-link>
     </div>
-    <el-alert v-if="error" :title="error" type="error" :closable="false" />
-    <div v-else-if="!loading" class="directory">
+    <div class="directory">
       <router-link v-for="item in agents" :key="item.path" :to="item.path" class="entry">
         <el-icon class="symbol"><Monitor /></el-icon>
         <h2>{{ item.name }}</h2>
@@ -16,17 +15,8 @@
   </section>
 </template>
 <script setup>
-import { onMounted, ref } from 'vue'
 import { Monitor, ArrowLeft, ArrowRight } from '@element-plus/icons-vue'
-import { devopsCapabilities } from '../api/devops'
 const agents = [{ name: 'TestCaseAgent', path: '/admin/agent/testcase', description: 'Agent 服务、模型、测试环境与部署后回归' }]
-const loading = ref(true), error = ref('')
-onMounted(async () => {
-  try {
-    if (!(await devopsCapabilities()).data.can_admin) error.value = '仅系统管理员可以配置 Agent'
-  } catch { error.value = '无法读取管理员权限' }
-  finally { loading.value = false }
-})
 </script>
 <style scoped>
 .directory-head, .back { display:flex; align-items:center; }

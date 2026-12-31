@@ -80,6 +80,7 @@ def directory_users(
     page_size: int,
     user_base_dn: str | None = None,
     exclude_disabled: bool | None = None,
+    department: str | None = None,
 ) -> dict:
     config = require_ready_config(db)
     try:
@@ -87,6 +88,7 @@ def directory_users(
             config,
             _password(config),
             query=query,
+            department=department,
             cursor=cursor,
             page_size=page_size,
             user_base_dn=user_base_dn,

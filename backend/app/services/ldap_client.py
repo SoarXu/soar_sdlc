@@ -18,6 +18,7 @@ from ldap3.core.exceptions import (
     LDAPSSLConfigurationError,
     LDAPStartTLSError,
 )
+from ldap3.core.results import RESULT_SUCCESS
 from ldap3.utils.conv import escape_bytes, escape_filter_chars
 
 
@@ -47,6 +48,7 @@ class LdapClient:
         page_size: int | None = None,
         user_base_dn: str | None = None,
         exclude_disabled: bool | None = None,
+        department: str | None = None,
     ) -> LdapSearchResult:
         if query and any(char in query for char in "()*\\\x00"):
             raise LdapQueryError("搜索关键字包含非法字符")
@@ -61,12 +63,13 @@ class LdapClient:
             )
             ok = connection.search(
                 search_base=search_base,
-                search_filter=self._search_filter(config, query, exclude_disabled),
+                search_filter=self._search_filter(config, query, exclude_disabled, department=department),
                 attributes=self._attributes(config),
                 paged_size=page_size or config.page_size,
                 paged_cookie=cookie,
             )
-            if ok is False:
+            # ldap3 also returns False for a successful search with zero entries.
+            if ok is False and connection.result.get("result") != RESULT_SUCCESS:
                 if connection.result.get("description") == "insufficientAccessRights":
                     raise LdapPermissionError("LDAP 绑定账号没有用户目录查询权限")
                 raise LdapQueryError("LDAP 用户查询失败")
@@ -184,7 +187,9 @@ class LdapClient:
         ]))
 
     @staticmethod
-    def _search_filter(config, query: str | None, exclude_disabled: bool | None = None) -> str:
+    def _search_filter(
+        config, query: str | None, exclude_disabled: bool | None = None, *, department: str | None = None,
+    ) -> str:
         clauses = [config.user_filter]
         if config.exclude_disabled if exclude_disabled is None else exclude_disabled:
             clauses.append("(!(userAccountControl:1.2.840.113556.1.4.803:=2))")
@@ -198,6 +203,8 @@ class LdapClient:
                     )
                 ) + ")"
             )
+        if department and department.strip():
+            clauses.append(f"({config.department_attribute}=*{escape_filter_chars(department.strip())}*)")
         return f"(&{''.join(clauses)})"
 
     @classmethod

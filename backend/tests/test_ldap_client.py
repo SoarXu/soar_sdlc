@@ -1,7 +1,7 @@
 from types import SimpleNamespace
 
 import pytest
-from ldap3 import NONE
+from ldap3 import MOCK_SYNC, NONE, Connection, Server
 from ldap3.core.exceptions import (
     LDAPBindError,
     LDAPInsufficientAccessRightsResult,
@@ -116,6 +116,60 @@ def test_search_users_accepts_runtime_scope_and_disabled_account_option():
 
     assert calls[0]["search_base"] == "OU=Contractors,DC=example,DC=com"
     assert calls[0]["search_filter"] == "(&(&(objectCategory=person)(objectClass=user)))"
+
+
+def test_search_users_filters_by_mapped_department_in_addition_to_keyword_and_account_status():
+    from app.services.ldap_client import LdapClient
+
+    calls = []
+    connection = SimpleNamespace(entries=[], result={})
+    connection.search = lambda **kwargs: calls.append(kwargs) or True
+    client = LdapClient(connection_factory=lambda *_: connection)
+    config = _config()
+    config.department_attribute = "division"
+    client.search_users(config, "secret", query="ali", department="  研发(上海)  ", cursor="bmV4dA")
+    assert calls[0]["search_filter"] == (
+        "(&(&(objectCategory=person)(objectClass=user))(!(userAccountControl:1.2.840.113556.1.4.803:=2))"
+        "(|(sAMAccountName=*ali*)(employeeID=*ali*)(displayName=*ali*)(mail=*ali*))"
+        r"(division=*研发\28上海\29*))"
+    )
+    assert calls[0]["paged_cookie"] == b"next"
+
+
+def test_department_only_search_ignores_blank_values_and_treats_special_characters_literally():
+    from app.services.ldap_client import LdapClient
+
+    config = _config()
+    assert LdapClient._search_filter(config, None, False, department="  ") == LdapClient._search_filter(config, None, False)
+    assert LdapClient._search_filter(config, None, False, department="QA*组") == (
+        r"(&(&(objectCategory=person)(objectClass=user))(department=*QA\2a组*))"
+    )
+
+
+@pytest.mark.parametrize(("keyword", "department", "expected"), [
+    (None, "研发", ["alice", "bob"]),
+    ("张", "研发", ["alice"]),
+    ("张", "财务", []),
+])
+def test_department_search_returns_only_matches_or_an_empty_page(keyword, department, expected):
+    from app.services.ldap_client import LdapClient
+
+    config = _config()
+    config.department_attribute = "division"
+    connection = Connection(Server("example.invalid", get_info=NONE), client_strategy=MOCK_SYNC)
+    connection.bind()
+    for username, name, division in [
+        ("alice", "张三", "研发一部"), ("bob", "李四", "研发二部"), ("charlie", "张五", "产品部"),
+    ]:
+        connection.strategy.add_entry(f"CN={username},{config.user_base_dn}", {
+            "objectCategory": "person", "objectClass": "user", "sAMAccountName": username,
+            "displayName": name, "division": division,
+        })
+
+    client = LdapClient(connection_factory=lambda *_: connection)
+    page = client.search_users(config, "", query=keyword, department=department, exclude_disabled=False)
+    assert sorted(row["username"] for row in page.items) == expected
+    assert page.next_cursor is None
 
 
 def test_search_users_rejects_unsafe_query_without_contacting_directory():

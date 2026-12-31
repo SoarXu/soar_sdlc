@@ -6,14 +6,19 @@ import time
 from urllib.request import Request, ProxyHandler, build_opener
 from urllib.parse import urlsplit
 
-from worker import NoRedirect
+from urllib.request import HTTPRedirectHandler
+
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, *args):
+        return None
 
 
 def request(path, payload=None):
     base = os.environ.get("SDLC_AGENT_API", "http://127.0.0.1:8011").rstrip("/")
     url = urlsplit(base)
-    if url.scheme != "https" and not (url.scheme == "http" and url.hostname in ("localhost", "127.0.0.1")):
-        raise ValueError("Use HTTPS outside localhost")
+    if url.scheme not in ("http", "https") or not url.hostname:
+        raise ValueError("Expected an HTTP or HTTPS service URL")
     req = Request(base + "/api/v1/automation" + path,
                   data=json.dumps(payload).encode() if payload else None,
                   headers={"Content-Type": "application/json", "Authorization": "Bearer " + os.environ["SDLC_QA_TOKEN"]})
@@ -26,7 +31,7 @@ def run(project, node, run_id, cases, timeout):
     target = os.environ["QA_TARGET"].rstrip("/")
     if not any(n["id"] == node and n["online"] and n["target"].rstrip("/") == target
                for n in request(path)["nodes"]):
-        raise SystemExit("QA node offline or project/target mismatch")
+        raise SystemExit("QA environment unavailable or project/target mismatch")
     batch = request("/tasks", dict(node_id=node, run_id=run_id, case_ids=cases))["batch"]
     print("SDLC QA batch", batch, flush=True)
     deadline = time.monotonic() + timeout

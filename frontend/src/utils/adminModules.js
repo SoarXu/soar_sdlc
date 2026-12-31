@@ -27,6 +27,13 @@ export const adminModules = [
     navGroupPath: '/admin',
     path: '/admin/git-platforms'
   },
+  ...(import.meta.env?.VITE_TEST_AGENT === '1' ? [{
+    key: 'agent',
+    title: 'Agent 配置',
+    description: '管理已接入的 Agent 及其项目配置。',
+    navGroupPath: '/admin',
+    path: '/admin/agent'
+  }] : []),
   {
     key: 'ldap',
     title: 'LDAP 集成',
@@ -39,7 +46,7 @@ export const adminModules = [
 const ADMIN_PATHS = new Set(['/admin', ...adminModules.map((item) => item.path)])
 
 export function isAdminPath(path) {
-  return ADMIN_PATHS.has(path)
+  return ADMIN_PATHS.has(path) || (ADMIN_PATHS.has('/admin/agent') && path === '/admin/agent/testcase')
 }
 
 export function activeAdminMenuIndex(path) {

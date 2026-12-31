@@ -1,244 +1,245 @@
 <template>
-  <el-button type="primary" plain @click="open">{{ run ? 'AI 批量执行' : 'AI 执行' }}</el-button>
-  <el-drawer v-model="visible" title="AI 自动化测试" size="min(840px, 96vw)" append-to-body destroy-on-close @closed="close">
-    <el-alert v-if="error" type="error" :title="error" :closable="false" />
+  <el-button v-if="!autoOpen" type="primary" plain @click="open">
+    {{ run || selectedCases ? 'AI 批量执行' : 'AI 执行' }}{{ selectedCases ? '（' + selectedCases.length + '）' : '' }}
+  </el-button>
+  <el-drawer v-model="visible" title="AI 自动化测试" size="min(890px, 96vw)" append-to-body destroy-on-close @closed="close">
     <el-tabs v-model="tab">
       <el-tab-pane label="执行测试" name="run">
+        <el-alert v-if="error" type="error" :title="error" :closable="false" />
         <el-alert v-if="run?.status === 'finished'" title="测试单已完成，仅可查看报告" :closable="false" />
-        <template v-else>
-          <el-form label-position="top">
-            <el-form-item label="执行节点与目标环境">
-              <el-select v-model="nodeId" placeholder="请选择测试环境">
-                <el-option v-for="n in activeNodes" :key="n.id" :value="n.id" :disabled="!n.online"
-                           :label="n.name + ' · ' + n.target + (n.online ? '' : '（离线）')" />
+        <template v-else-if="loaded">
+          <el-alert v-if="!multipleProjects && !nodes.length" type="info" title="当前项目没有测试环境，请联系管理员配置。" :closable="false" />
+          <template v-if="run || selectedCases">
+            <div class="bulk">
+              <el-select v-if="multipleProjects" :model-value="bulk.project_id" aria-label="统一设置的项目" @change="resetBulk">
+                <el-option v-for="p in projects" :key="p.id" :label="p.name" :value="p.id" />
               </el-select>
-              <span v-if="!activeNodes.length">当前项目没有执行节点，请联系管理员配置。</span>
-            </el-form-item>
-            <el-form-item label="浏览器模式">
-              <el-radio-group v-model="mode">
-                <el-radio value="headless">后台执行</el-radio>
-                <el-radio value="headed">在节点上显示浏览器</el-radio>
-              </el-radio-group>
-            </el-form-item>
-            <el-form-item v-if="run" label="选择用例（每批最多 100 条）">
-              <el-button link type="primary" @click="selected = cases.slice(0, 100).map(c => c.test_case_id)">选择前 100 条</el-button>
-              <el-button link @click="selected = []">清空</el-button>
-              <el-checkbox-group v-model="selected" :max="100" class="cases">
-                <el-checkbox v-for="c in cases" :key="c.id" :value="c.test_case_id">#{{ c.test_case_id }} {{ c.title }}</el-checkbox>
-              </el-checkbox-group>
-            </el-form-item>
-            <p v-else>{{ item.title }}</p>
-          </el-form>
-          <el-alert type="warning" :closable="false" title="执行会操作目标系统，并将用例和页面内容提供给节点配置的模型。请使用脱敏数据和专用测试账号。" />
-          <p><el-button type="primary" :loading="busy" :disabled="!ready" @click="submit(selected)">开始执行（{{ selected.length }}）</el-button></p>
+              <span v-else>统一设置</span>
+              <AgentRoutePicker :row="bulk" v-bind="optionsFor(bulk)" />
+              <el-button plain type="primary" :disabled="!bulkRows.length || !!problem(bulk)" @click="applyAll">{{ multipleProjects ? '应用到本项目已选' : '应用到已选' }}</el-button>
+            </div>
+            <p class="sub">{{ multipleProjects ? '每条用例只能使用所属项目的环境和账号。统一设置仅应用于上方选中的项目。' : '可按用例分别选择系统。切换测试环境时，原账号会清空。' }}</p>
+            <div class="selection">
+              <el-checkbox :model-value="allSelected" :indeterminate="!!chosen.length && !allSelected"
+                           :disabled="!rows.length" @change="selectAll">{{ rows.length > 100 ? '选择前 100 条' : '全选' }}</el-checkbox>
+              <span>已选 {{ chosen.length }} / {{ rows.length }} 条</span>
+              <el-button v-if="chosen.length" link @click="selectAll(false)">清空</el-button>
+              <span v-if="invalid" class="warning">{{ invalid }} 条配置待完善</span>
+            </div>
+            <div class="grid head"><span>测试用例</span><span>测试环境</span><span>测试账号</span></div>
+            <div class="case-list">
+              <div v-for="row in currentRows" :key="row.case_id" class="grid entry">
+                <el-checkbox v-model="row.selected" :disabled="!row.selected && chosen.length >= 100">
+                  <span v-if="multipleProjects" class="project-name">{{ projectById.get(row.project_id)?.name }}</span>
+                  #{{ row.case_id }} {{ row.title }}
+                </el-checkbox>
+                <AgentRoutePicker :row="row" v-bind="optionsFor(row)" />
+                <div v-if="row.selected && problem(row)" class="warning row-warning">{{ problem(row) }}</div>
+              </div>
+              <el-empty v-if="!rows.length" description="测试单中暂无可执行的用例" :image-size="72" />
+            </div>
+            <el-pagination v-if="rows.length > 10" v-model:current-page="page" :total="rows.length" :page-size="10" layout="prev, pager, next" />
+          </template>
+          <template v-else-if="rows.length">
+            <p><strong>{{ item.title }}</strong></p>
+            <div class="single">
+              <span>测试环境</span><span>测试账号</span>
+              <AgentRoutePicker :row="rows[0]" v-bind="optionsFor(rows[0])" />
+            </div>
+            <p v-if="problem(rows[0])" class="warning">{{ problem(rows[0]) }}</p>
+          </template>
+          <div v-if="targets.length" class="targets">
+            <div v-for="n in targets" :key="n.id">{{ n.name }} · {{ n.target }} · {{ n.service }} / {{ n.model }} · {{ n.count }} 条</div>
+          </div>
+          <div class="settings">
+            <el-radio-group v-model="mode" aria-label="浏览器模式">
+              <el-radio value="headless">后台执行</el-radio>
+              <el-radio value="headed">在 Agent 服务器上显示浏览器</el-radio>
+            </el-radio-group>
+            <el-tooltip content="取消勾选后，当前配置仅用于本次执行。">
+              <el-checkbox v-model="remember">记住每条用例的环境和账号</el-checkbox>
+            </el-tooltip>
+          </div>
+          <el-alert type="warning" :closable="false" title="执行会操作目标系统，并将用例和页面内容提供给对应模型。请使用脱敏数据和专用测试账号。" />
+          <p><el-button type="primary" :loading="busy" :disabled="!chosen.length || !!invalid || !!error" @click="submit">开始执行（{{ chosen.length }}）</el-button></p>
         </template>
+        <el-skeleton v-else-if="!error" :rows="4" animated />
       </el-tab-pane>
-      <el-tab-pane label="任务与报告" name="history">
-        <div class="toolbar">
-          <span>{{ active }} 条排队或执行中 · {{ pending }} 条待确认</span>
-          <el-button link @click="refresh">刷新</el-button>
-          <el-button :disabled="!pages.length" link @click="pages.pop(); refresh()">上一页</el-button>
-          <el-button :disabled="tasks.length < 100" link @click="pages.push(tasks.at(-1).id); refresh()">下一页</el-button>
-        </div>
-        <el-table :data="tasks" row-key="id" empty-text="暂无执行记录">
-          <el-table-column label="用例 / 任务" min-width="170">
-            <template #default="{row}">
-              <strong>{{ row.title }}</strong>
-              <div class="sub">#{{ row.id }} · {{ row.created.replace('T',' ') }}</div>
-              <div class="sub">{{ nodes.find(n => n.id === row.node_id)?.name }} · 批次 {{ row.batch.slice(0,8) }}</div>
-            </template>
-          </el-table-column>
-          <el-table-column label="执行状态" width="138">
-            <template #default="{row}">
-              <el-tag :type="colors[row.state] || 'info'">{{ labels[row.state] }}</el-tag>
-              <el-progress v-if="row.state === 'running'" :percentage="row.progress" />
-            </template>
-          </el-table-column>
-          <el-table-column label="正式记录" width="110">
-            <template #default="{row}">{{ row.decision ? decisions[row.decision] : reviewable(row) ? '待确认' : '—' }}</template>
-          </el-table-column>
-          <el-table-column label="操作" width="145">
-            <template #default="{row}">
-              <el-button link type="primary" @click="inspect(row)">查看报告</el-button>
-              <el-button v-if="inFlight(row)" link :disabled="busy" @click="cancel(row)">取消</el-button>
-              <el-button v-else-if="!run || run.status !== 'finished'" link :disabled="busy" @click="retry(row)">重试</el-button>
-            </template>
-          </el-table-column>
-        </el-table>
+      <el-tab-pane v-if="!selectedCases" label="任务与报告" name="history">
+        <AgentBatchList v-if="tab === 'history'" compact :project-id="projectId" :run-id="run?.id" :case-id="item?.id"
+                        :initial-batch="justSubmitted" @confirmed="changed = true" @retry="retry" />
       </el-tab-pane>
-      <el-tab-pane v-if="admin" label="节点管理" name="nodes">
-        <p>每个节点绑定一个测试地址。节点密钥仅在注册时显示一次。</p>
-        <el-form label-position="top">
-          <el-form-item label="节点名称"><el-input v-model.trim="name" maxlength="80" placeholder="例如 QA 浏览器节点" /></el-form-item>
-          <el-form-item label="测试入口地址"><el-input v-model.trim="target" placeholder="https://qa.example.org/" /></el-form-item>
-          <el-button type="primary" :loading="busy" :disabled="!name || !target" @click="register">注册节点</el-button>
-        </el-form>
-        <p v-if="token">请立即保存至节点环境变量 SDLC_AGENT_TOKEN<el-input type="password" show-password readonly :model-value="token" /></p>
-        <div v-for="n in activeNodes" :key="n.id" class="toolbar">
-          <span>{{ n.name }} · {{ n.target }} · {{ n.online ? '在线' : '离线' }}</span>
-          <el-button link type="danger" @click="revoke(n)">撤销节点</el-button>
-        </div>
+      <el-tab-pane v-if="admin && projects.length === 1" label="环境管理" name="nodes">
+        <AgentNodes v-if="tab === 'nodes'" :project-id="projects[0].id" @changed="refresh" />
       </el-tab-pane>
     </el-tabs>
-    <el-dialog v-model="showReport" title="执行报告" append-to-body width="min(720px, 94vw)">
-      <template v-if="detail">
-        <strong>#{{ detail.id }} {{ detail.title }} · {{ labels[detail.state] }}</strong>
-        <p>发起人 #{{ detail.actor_id }} · {{ detail.started?.replace('T',' ') || '尚未开始' }}</p>
-        <el-collapse><el-collapse-item title="查看下发的测试步骤"><pre>{{ detail.prompt }}</pre></el-collapse-item></el-collapse>
-        <p v-if="detail.report?.message">{{ detail.report.message }}</p>
-        <el-table :data="detail.report?.steps || []" empty-text="尚无步骤结果">
-          <el-table-column prop="description" label="步骤" />
-          <el-table-column prop="expected" label="预期" />
-          <el-table-column prop="actual" label="实际" />
-          <el-table-column label="状态" width="80"><template #default="{row}">{{ stepLabels[row.status] || row.status }}</template></el-table-column>
-        </el-table>
-        <p v-if="detail.decision">已确认{{ decisions[detail.decision] }} · 确认人 #{{ detail.confirmed_by }} {{ detail.report.note }}</p>
-        <template v-else-if="reviewable(detail) && run?.status !== 'finished' && (detail.run_id || null) === (run?.id || null)">
-          <p>确认后将写入正式测试记录，并保留本次 AI 报告。</p>
-          <el-radio-group v-model="decision">
-            <el-radio value="passed" :disabled="detail.state !== 'passed'">通过</el-radio>
-            <el-radio value="failed">失败</el-radio>
-            <el-radio value="blocked">阻塞</el-radio>
-          </el-radio-group>
-          <el-input v-model="note" type="textarea" maxlength="1000" placeholder="填写复核意见，失败时必填" />
-          <p><el-button type="primary" :loading="busy" :disabled="!decision || (decision === 'failed' && !note.trim())" @click="confirm">确认写入</el-button></p>
-        </template>
-        <p v-else-if="detail.run_id && !run">请在所属测试单 #{{ detail.run_id }} 内确认结果。</p>
-      </template>
-    </el-dialog>
   </el-drawer>
+  <AgentBatchDetail v-if="selectedCases && justSubmitted" :batch-id="justSubmitted" allow-retry
+                    @closed="visible = false" @confirmed="changed = true" @retry="retry" />
 </template>
 
 <script setup>
-import { computed, ref, onUnmounted } from 'vue'
+import { computed, ref, onMounted, onUnmounted, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import AgentNodes from './AgentNodes.vue'
+import AgentBatchList from './AgentBatchList.vue'
+import AgentBatchDetail from './AgentBatchDetail.vue'
+import AgentRoutePicker from './AgentRoutePicker.vue'
 import { http } from '../api/http'
+import { initialRoutes, libraryRoutes, routeProblem, payloadFor, message } from '../utils/agentExecution'
 
-const props = defineProps({ projectId: Number, run: Object, item: Object })
-const emit = defineEmits(['confirmed'])
-const visible = ref(false), tab = ref('run'), error = ref(''), busy = ref(false)
-const nodes = ref([]), tasks = ref([]), pages = ref([]), admin = ref(false)
-const nodeId = ref(null), mode = ref('headless'), selected = ref([])
-const name = ref(''), target = ref(''), token = ref('')
-const detail = ref(null), showReport = ref(false), decision = ref(''), note = ref('')
-const labels = { queued: '排队中', running: '执行中', passed: 'AI 通过', review: '需复核', blocked: '执行阻塞', cancelled: '已取消' }
-const colors = { running: 'primary', passed: 'success', review: 'warning', blocked: 'danger' }
-const stepLabels = { success: '通过', error: '异常', running: '执行中' }
-const decisions = { passed: '通过', failed: '失败', blocked: '阻塞' }
-const cases = computed(() => props.run?.cases.filter(c => c.test_case_available) || [])
-const activeNodes = computed(() => nodes.value.filter(n => n.enabled))
-const ready = computed(() => selected.value.length && activeNodes.value.some(n => n.id === nodeId.value && n.online))
-const inFlight = row => ['queued', 'running'].includes(row.state)
-const reviewable = row => !row.decision && ['passed', 'review', 'blocked'].includes(row.state)
-const active = computed(() => tasks.value.filter(inFlight).length)
-const pending = computed(() => tasks.value.filter(reviewable).length)
-const api = '/automation'
-let timer, seq = 0, loading = false, changed = false
-const message = e => typeof e.response?.data?.detail === 'string' ? e.response.data.detail : '自动化服务不可用，请检查连接和配置'
+const props = defineProps({ projectId: Number, run: Object, item: Object, selectedCases: Array, autoOpen: Boolean })
+const emit = defineEmits(['confirmed', 'submitted', 'closed'])
+const visible = ref(false), tab = ref('run'), error = ref(''), busy = ref(false), loaded = ref(false)
+const rows = ref([]), bulk = ref({}), projects = ref([])
+const admin = ref(false), page = ref(1), mode = ref('headless'), remember = ref(true), justSubmitted = ref(null)
+const multipleProjects = computed(() => projects.value.length > 1)
+const projectById = computed(() => new Map(projects.value.map(p => [p.id, p])))
+const nodes = computed(() => projects.value.flatMap(p => p.nodes.map(n => ({
+  ...n, name: multipleProjects.value ? p.name + ' / ' + n.name : n.name,
+}))))
+function optionsFor(row) {
+  const p = projectById.value.get(row.project_id)
+  return { nodes: p?.nodes || [], accounts: p?.accounts || [], loginTarget: p?.login_target }
+}
+const currentRows = computed(() => rows.value.slice((page.value - 1) * 10, page.value * 10))
+const chosen = computed(() => rows.value.filter(row => row.selected))
+const allSelected = computed(() => chosen.value.length === Math.min(rows.value.length, 100) && !!rows.value.length)
+const bulkRows = computed(() => chosen.value.filter(row => row.project_id === bulk.value.project_id))
+function problem(row) {
+  const { nodes, accounts } = optionsFor(row)
+  return routeProblem(row, nodes, accounts)
+}
+const invalid = computed(() => chosen.value.filter(row => problem(row)).length)
+const targets = computed(() => nodes.value.map(n => ({
+  ...n, count: chosen.value.filter(row => row.node_id === n.id).length,
+})).filter(n => n.count))
+let timer, seq = 0, loading = false, changed = false, submitted = false
 
+function resetBulk(projectId) {
+  const available = projectById.value.get(projectId).nodes
+  bulk.value = { project_id: projectId, node_id: available.length === 1 ? available[0].id : null, account_id: null }
+}
+function seed() {
+  if (props.selectedCases) {
+    rows.value = libraryRoutes(props.selectedCases, projects.value)
+  } else {
+    const project = projects.value[0]
+    const cases = props.run
+      ? props.run.cases.filter(c => c.test_case_available).map(c => ({ case_id: c.test_case_id, title: c.title, selected: false }))
+      : [{ case_id: props.item.id, title: props.item.title, selected: true }]
+    rows.value = initialRoutes(cases.map(c => ({ ...c, project_id: project.id })), project.nodes, project.preferences || [])
+  }
+  resetBulk(rows.value[0]?.project_id ?? projects.value[0].id)
+}
 async function refresh() {
   const id = ++seq
   loading = true
   try {
-    const params = { case_id: props.item?.id, run_id: props.run?.id, before: pages.value.at(-1) }
-    const { data } = await http.get(api + '/projects/' + props.projectId, { params })
+    const params = { include_tasks: false }
+    if (!loaded.value) Object.assign(params, { case_id: props.item?.id, run_id: props.run?.id })
+    const { data } = props.selectedCases
+      ? await http.post('/automation/case-options', { case_ids: props.selectedCases.map(c => c.id) })
+      : await http.get('/automation/projects/' + props.projectId, { params })
     if (id !== seq) return
-    nodes.value = data.nodes
+    if (props.selectedCases && data.projects.some(p => p.case_ids.some(cid =>
+      (props.projectId || props.selectedCases.find(c => c.id === cid)?.project_id) !== p.id))) {
+      error.value = '用例所属项目已变化，请刷新列表后重新选择'
+      return
+    }
+    projects.value = props.selectedCases ? data.projects : [{ ...data, id: props.projectId, nodes: data.nodes.filter(n => n.enabled) }]
     admin.value = data.admin
-    tasks.value = data.tasks
-    if (!nodeId.value) nodeId.value = data.nodes.find(n => n.online)?.id
+    if (!loaded.value) seed()
+    loaded.value = true
     error.value = ''
-    if (showReport.value && inFlight(detail.value)) await inspect(detail.value, true)
   } catch (e) { if (id === seq) error.value = message(e) }
   finally { if (id === seq) loading = false }
 }
 function open() {
+  if (props.selectedCases?.length > 100) return ElMessage.warning('每批最多执行 100 条用例，请减少选择')
   visible.value = true
+  loaded.value = false
+  error.value = ''
+  submitted = false
+  justSubmitted.value = null
+  remember.value = true
+  page.value = 1
   tab.value = props.run?.status === 'finished' ? 'history' : 'run'
-  selected.value = props.item ? [props.item.id] : []
-  pages.value = []
   refresh()
-  timer = setInterval(() => { if (!document.hidden && !loading && !busy.value) refresh() }, 5000)
+  timer = setInterval(() => {
+    if (tab.value === 'run' && !justSubmitted.value && !document.hidden && !loading && !busy.value) refresh()
+  }, 15000)
 }
 function close() {
   clearInterval(timer)
   seq++
-  token.value = ''
-  showReport.value = false
+  justSubmitted.value = null
+  if (submitted) emit('submitted')
   if (changed) { changed = false; emit('confirmed') }
+  emit('closed')
 }
+onMounted(() => { if (props.autoOpen) open() })
+watch(tab, value => { if (value !== 'history') justSubmitted.value = null })
 onUnmounted(() => { clearInterval(timer); seq++ })
-async function act(fn) {
-  if (busy.value) return
+function selectAll(checked) {
+  rows.value.forEach((row, index) => { row.selected = checked && index < 100 })
+}
+function applyAll() {
+  for (const row of bulkRows.value) Object.assign(row, { node_id: bulk.value.node_id, account_id: bulk.value.account_id })
+}
+async function submit() {
+  if (busy.value || !chosen.value.length || invalid.value) return
   busy.value = true
-  try { await fn(); await refresh() }
-  catch (e) { if (e !== 'cancel' && e !== 'close') ElMessage.error(message(e)) }
-  finally { busy.value = false }
-}
-function register() {
-  act(async () => {
-    const { data } = await http.post(api + '/nodes', { project_id: props.projectId, name: name.value, target: target.value })
-    nodeId.value = data.id
-    token.value = data.token
-    name.value = target.value = ''
-  })
-}
-function revoke(node) {
-  act(async () => {
-    await ElMessageBox.confirm('撤销后节点将停止领取任务，未完成任务将取消。', '撤销 ' + node.name)
-    await http.delete(api + '/nodes/' + node.id)
-    token.value = ''
-    nodeId.value = null
-  })
-}
-function submit(ids) {
-  act(async () => {
-    const node = nodes.value.find(n => n.id === nodeId.value)
-    await ElMessageBox.confirm('将在 ' + node.target + ' 执行 ' + ids.length + ' 条用例。请确认目标为授权测试环境。', '开始 AI 测试')
-    await http.post(api + '/tasks', { node_id: node.id, case_ids: ids, run_id: props.run?.id, mode: mode.value })
-    pages.value = []
-    tab.value = 'history'
-    ElMessage.success('已加入执行队列')
-  })
-}
-function retry(row) {
-  if (row.run_id && !props.run) return ElMessage.info('请在所属测试单中重试')
-  selected.value = [row.case_id]
-  mode.value = row.mode
-  nodeId.value = row.node_id
-  tab.value = 'run'
-}
-function cancel(row) {
-  act(async () => {
-    await ElMessageBox.confirm('已执行的操作无法撤销，确定取消后续执行吗？', '取消任务')
-    await http.post(api + '/tasks/' + row.id + '/cancel')
-  })
-}
-async function inspect(row, polling = false) {
   try {
-    const { data } = await http.get(api + '/tasks/' + row.id)
-    if (polling && detail.value?.id !== row.id) return
-    detail.value = data
-    if (!polling) {
-      decision.value = note.value = ''
-      showReport.value = true
-    }
-  } catch (e) { if (!polling) ElMessage.error(message(e)) }
+    const payload = payloadFor(chosen.value, props.run?.id, mode.value, remember.value)
+    const list = targets.value.map(n => n.name + '（' + n.target + '）' + n.count + ' 条').join('\n')
+    await ElMessageBox.confirm('将执行 ' + chosen.value.length + ' 条用例，请确认以下站点均为授权测试环境。\n' + list,
+      '开始 AI 测试', { confirmButtonText: '开始执行', customClass: 'agent-confirm' })
+    const { data } = await http.post('/automation/tasks', payload)
+    justSubmitted.value = data.batch
+    if (props.selectedCases) submitted = true
+    else tab.value = 'history'
+    ElMessage.success('已加入执行队列')
+  } catch (e) {
+    if (e !== 'cancel' && e !== 'close') { ElMessage.error(message(e)); refresh() }
+  } finally { busy.value = false }
 }
-function confirm() {
-  act(async () => {
-    await http.post(api + '/tasks/' + detail.value.id + '/confirm', { result: decision.value, note: note.value })
-    changed = true
-    showReport.value = false
-    ElMessage.success('已写入测试记录')
-  })
+function retry(task) {
+  const index = rows.value.findIndex(row => row.case_id === task.case_id)
+  if (index < 0) return ElMessage.warning('用例已不在可执行范围内')
+  selectAll(false)
+  Object.assign(rows.value[index], { selected: true, node_id: task.node_id, account_id: task.account_id })
+  page.value = Math.floor(index / 10) + 1
+  mode.value = task.mode
+  justSubmitted.value = null
+  tab.value = 'run'
+  refresh()
 }
 </script>
 
 <style scoped>
-.cases { width: 100%; display: grid; max-height: 280px; overflow: auto; }
-.toolbar { display: flex; align-items: center; gap: 14px; margin: 16px 0; overflow-wrap: anywhere; }
-.toolbar span { flex: 1; }
-.sub { font-size: 12px; color: var(--el-text-color-secondary); }
-pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.bulk, .single, .grid { display: grid; align-items: center; gap: 12px; }
+.bulk { grid-template-columns: minmax(0, auto) minmax(0, 1fr) minmax(0, 1fr) auto; }
+.bulk > .el-select:first-child { min-width: 122px; max-width: 180px; }
+.project-name { display: block; font-size: 12px; color: var(--el-text-color-secondary); }
+.single { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.grid { grid-template-columns: minmax(0, 1.35fr) repeat(2, minmax(0, 1fr)); padding: 10px 12px; }
+.head { color: var(--el-text-color-secondary); background: var(--el-fill-color-light); }
+.entry { border-bottom: 1px solid var(--el-border-color-lighter); }
+.entry .el-checkbox { height: auto; margin: 0; min-width: 0; }
+.entry :deep(.el-checkbox__label) { white-space: normal; overflow-wrap: anywhere; }
+.case-list { max-height: 38vh; overflow-y: auto; }
+.selection, .settings { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; margin: 12px 0; }
+.selection .el-checkbox { margin: 0; }
+.settings { justify-content: space-between; }
+.sub, .targets { font-size: 13px; color: var(--el-text-color-secondary); line-height: 1.6; overflow-wrap: anywhere; }
+.targets { margin-top: 14px; }
+.warning { font-size: 13px; color: var(--el-color-danger); }
+.row-warning { grid-column: 2 / -1; }
+:global(.agent-confirm .el-message-box__message) { white-space: pre-line; overflow-wrap: anywhere; max-height: 50vh; overflow-y: auto; }
+@media (max-width: 650px) {
+  .bulk, .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .bulk > span, .bulk > .el-select:first-child, .bulk .el-button, .entry .el-checkbox, .row-warning { grid-column: 1 / -1; }
+  .head { display: none; }
+}
 </style>

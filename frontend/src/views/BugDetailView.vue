@@ -140,8 +140,16 @@
         <el-table-column label="最近结果" width="120"><template #default="{ row }">{{ executionResultLabel(row.latest_result) }}</template></el-table-column>
         <el-table-column label="最近执行时间" width="170"><template #default="{ row }">{{ formatDateTime(row.latest_execute_time) }}</template></el-table-column>
         <el-table-column label="未关闭Bug" width="110"><template #default="{ row }">{{ row.open_bug_count || 0 }}</template></el-table-column>
-        <el-table-column label="操作" width="180" fixed="right"><template #default="{ row }"><el-button link type="success" @click="openCaseExecution(row)">执行</el-button><el-button v-if="canCreateBugFromCase(row)" link type="warning" @click="openCaseBug(row)">提 Bug</el-button></template></el-table-column>
+        <el-table-column label="操作" width="200" fixed="right">
+          <template #default="{ row }">
+            <el-button link type="success" @click="openCaseExecution(row)">执行</el-button>
+            <el-button v-if="agentEnabled && row.project_id && row.can_execute" link type="primary" @click="aiCase = row">AI 执行</el-button>
+            <el-button v-if="canCreateBugFromCase(row)" link type="warning" @click="openCaseBug(row)">提 Bug</el-button>
+          </template>
+        </el-table-column>
       </el-table>
+      <AgentExecution v-if="agentEnabled && aiCase" :key="aiCase.id" auto-open
+                      :project-id="aiCase.project_id" :item="aiCase" @closed="aiCase = null" @confirmed="refreshValidation" />
     </el-card>
 
     <el-dialog v-model="caseExecutionVisible" :title="`执行用例 ${selectedCase?.title || ''}`" width="980px">
@@ -206,7 +214,7 @@
 
 <script setup>
 import { bugFieldHtml, executionBugActualHtml as buildActualText, executionBugReproduceHtml as buildReproduceText } from '../utils/bugRichText'
-import { computed, onMounted, ref } from 'vue'
+import { computed, defineAsyncComponent, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 
@@ -250,8 +258,24 @@ const testCases = ref([])
 const users = ref([])
 const bugForm = ref({})
 const validationContext = ref({})
-const validationCases = ref([])
-const validationSummary = ref({})
+const validationCases = computed(() => validationContext.value.items || [])
+const validationSummary = computed(() => validationContext.value.summary || {})
+const agentEnabled = import.meta.env.VITE_TEST_AGENT === '1'
+const AgentExecution = defineAsyncComponent(() => import('../components/AgentExecution.vue'))
+const aiCase = ref(null)
+// Older validation responses omit execution rights. Case detail exposes the same project permission.
+if (agentEnabled) watch(validationCases, rows => {
+  const missing = rows.filter(row => row.project_id && row.can_execute === undefined)
+  const projects = new Map(missing.map(row => [row.project_id, row.id]))
+  for (const [projectId, caseId] of projects) {
+    fetchTestCase(caseId).then(({ data }) => {
+      if (data.id !== caseId || data.project_id !== projectId || !data.can_manage) return
+      for (const row of missing) {
+        if (row.project_id === projectId) row.can_execute = true
+      }
+    }).catch(() => { /* Keep the AI action hidden when permission cannot be checked. */ })
+  }
+})
 const caseExecutionVisible = ref(false)
 const caseBugVisible = ref(false)
 const selectedCase = ref(null)
@@ -425,6 +449,16 @@ async function saveBug() {
   }
 }
 
+async function refreshValidation() {
+  const id = bugId.value
+  try {
+    const { data } = await fetchBugValidationContext(id)
+    if (bugId.value === id) validationContext.value = data
+  } catch {
+    if (bugId.value === id) ElMessage.warning('测试结果已写入，验证用例刷新失败，请刷新页面查看')
+  }
+}
+
 async function loadData() {
   loading.value = true
   try {
@@ -442,8 +476,6 @@ async function loadData() {
     bug.value = bugRes.data
     history.value = [...historyRes.data].reverse()
     validationContext.value = validationRes.data
-    validationCases.value = validationRes.data.items || []
-    validationSummary.value = validationRes.data.summary || {}
     projects.value = projectRes.data
     iterations.value = iterationRes.data
     requirements.value = requirementRes.data

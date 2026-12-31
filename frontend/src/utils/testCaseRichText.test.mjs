@@ -9,6 +9,7 @@ const {
   legacyCaseStepsToRichHtml,
   safeExecutionCellHtml,
   safeExecutionActualHtml,
+  executionScreenshotPath,
   updateExecutionActual,
   safeTestCaseHtml,
   testCaseAuthoringPayload,
@@ -73,4 +74,14 @@ updateExecutionActual(actualRow, '')
 assert.equal(actualRow.actual, '')
 assert.equal(safeExecutionActualHtml(actualRow), '', 'actual evidence remains optional')
 assert.equal(safeExecutionActualHtml({}), '')
+const legacyAi = { actual: 'AI 任务 #19 · passed', result: 'passed' }
+assert.equal(safeExecutionActualHtml(legacyAi), 'AI 任务 #19 · 通过')
+assert.equal(executionScreenshotPath(523, legacyAi), '/automation/executions/523/screenshot')
+assert.equal(executionScreenshotPath(524, { agent_task_id: 20, agent_has_image: true, actual: '复核通过' }),
+  '/automation/executions/524/screenshot')
+assert.equal(executionScreenshotPath(525, { ...legacyAi, agent_task_id: 19, agent_has_image: false }), '')
+assert.equal(executionScreenshotPath(525, { actual: '引用 AI 任务 #19 · passed' }), '')
+assert.equal(executionScreenshotPath(525, { ...legacyAi, actual_html: screenshot }), '')
+assert.equal(executionScreenshotPath(525, { ...legacyAi, agent_task_id: -1 }), '')
+assert.equal(executionScreenshotPath(undefined, legacyAi), '')
 console.log('execution actual screenshot compatibility and sanitization tests passed')

@@ -217,6 +217,8 @@ def verify_artifact(db, release, *, rollback=False):
 def _test_snapshot(db, release, deployment, test_run_id):
     _require(deployment and deployment.status == "success" and deployment.release_id == release.id,
              "请先成功部署此版本至测试环境")
+    from app.services.agent_policy import release_gate
+    release_gate(db, deployment, test_run_id)
     run = _get(db, TestRun, test_run_id)
     _require(run.project_id == release.project_id and not run.deleted and run.status == "finished"
              and run.actual_completed_at and run.actual_completed_at >= deployment.finished_at,

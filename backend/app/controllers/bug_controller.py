@@ -5,6 +5,7 @@ from app.core.auth_dependencies import get_current_user, get_optional_current_us
 from app.db.session import get_db
 from app.models.user import User
 from app.services.project_permission_service import (
+    can_execute_test_case,
     ensure_audit_view_permission,
     ensure_work_item_create_permission,
     ensure_work_item_delete_permission,
@@ -55,7 +56,13 @@ def get_bug_validation_context(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    return bug_validation_context(db, bug_id, current_user)
+    context = bug_validation_context(db, bug_id, current_user)
+    # Related requirements can include cases from more than one project.
+    project_ids = {row["project_id"] for row in context["items"]}
+    executable = {pid for pid in project_ids if pid and can_execute_test_case(db, pid, current_user)}
+    for row in context["items"]:
+        row["can_execute"] = row["project_id"] in executable
+    return context
 
 
 @router.patch("/{bug_id}", response_model=BugRead)

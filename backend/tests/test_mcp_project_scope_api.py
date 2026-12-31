@@ -72,6 +72,26 @@ def test_validation_reads_respect_each_related_projects_scope(client):
         assert result.status_code == 200, result.text
         assert [item["id"] for item in result.json()["items"]] == [case_id]
         assert result.json()["items"][0]["open_bug_count"] == 1
+    assert client.get(paths["visible_bug"], headers=actor).json()["items"][0]["can_execute"] is False
+    assert client.get(paths["visible_bug"]).json()["items"][0]["can_execute"] is True
+
+
+def test_bug_validation_execution_uses_each_cases_project(client):
+    first, second = _project(client), _project(client)
+    iteration = _iteration(client, first, second)
+    requirement = _requirement(client, first, iteration)
+    user_id, actor = _worker(first, second)
+    with SessionLocal() as db:
+        member = db.query(ProjectMember).filter_by(project_id=second, user_id=user_id).one()
+        member.role_id = role_id_for_capability(db, "tester")
+        db.commit()
+    for pid in (first, second):
+        _post(client, "test-cases", project_id=pid, requirement_id=requirement, title=f"Case {pid}")
+    bug = _post(client, "bugs", project_id=first, iteration_id=iteration, requirement_id=requirement, title="Regression")
+    result = client.get(f"/api/v1/bugs/{bug['id']}/validation-context", headers=actor)
+    assert result.status_code == 200, result.text
+    assert result.json()["source"] == "requirement"
+    assert {row["project_id"]: row["can_execute"] for row in result.json()["items"]} == {first: False, second: True}
 
 
 def test_test_run_case_listing_only_returns_visible_active_plans(client):

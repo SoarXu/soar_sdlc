@@ -122,9 +122,13 @@ class RequirementValidationCasesRead(BaseModel):
     items: list[ValidationCaseRead]
 
 
+class BugValidationCaseRead(ValidationCaseRead):
+    can_execute: bool
+
+
 class BugValidationContextRead(BaseModel):
     source: str
     requirement_id: int | None = None
     test_case_id: int | None = None
     summary: ValidationCaseSummary
-    items: list[ValidationCaseRead]
+    items: list[BugValidationCaseRead]

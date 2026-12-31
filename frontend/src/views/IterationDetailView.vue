@@ -363,7 +363,7 @@
               <el-table-column label="步骤" min-width="220"><template #default="{ row }"><div class="rich-text" v-html="safeExecutionCellHtml(row.step, row.rich_content)"></div></template></el-table-column>
               <el-table-column label="预期" min-width="220"><template #default="{ row }"><div class="rich-text" v-html="safeExecutionCellHtml(row.expected, row.rich_content)"></div></template></el-table-column>
               <el-table-column label="测试结果" width="120"><template #default="{ row }">{{ executionResultLabel(row.result) }}</template></el-table-column>
-              <el-table-column label="实际情况" min-width="220"><template #default="{ row }"><div class="rich-text" v-html="safeExecutionActualHtml(row)"></div></template></el-table-column>
+              <el-table-column label="实际情况" min-width="220"><template #default="{ row }"><ExecutionActual :row="row" :execution-id="item.id" /></template></el-table-column>
             </el-table>
           </el-collapse-item>
         </el-collapse>
@@ -421,6 +421,7 @@ import { actionErrorMessage, canCreateWorkItem, canDeleteWorkItem, canExecuteWor
 import { deriveTaskBranch, TASK_BRANCH_OPTIONS, taskBranchLabel } from '../utils/taskBranchRules'
 import { DEFAULT_BUG_TYPE_KEY } from '../utils/bugTypeOptions'
 import { useBugTypes } from '../utils/useBugTypes'
+import ExecutionActual from '../components/ExecutionActual.vue'
 import { safeExecutionActualHtml, updateExecutionActual, safeExecutionCellHtml, testCaseExecutionRows } from '../utils/testCaseRichText'
 
 const route = useRoute()

@@ -62,6 +62,10 @@ const routes = [
       { path: 'workflow', name: 'workflow', component: WorkflowView },
       { path: 'exception-rules', name: 'exception-rules', component: ExceptionRulesView },
       { path: 'admin/git-platforms', name: 'git-platforms', component: () => import('../views/GitPlatformsView.vue') },
+      ...(import.meta.env.VITE_TEST_AGENT === '1' ? [
+        { path: 'admin/agent', name: 'agent-directory', component: () => import('../views/AgentDirectoryView.vue') },
+        { path: 'admin/agent/testcase', name: 'agent-settings', component: () => import('../views/AgentSettingsView.vue') }
+      ] : []),
       { path: 'admin/ldap', name: 'ldap-integration', component: LdapIntegrationView }
     ]
   }

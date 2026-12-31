@@ -161,6 +161,19 @@ def can_execute_test_case(db: Session, project_id: int | None, actor: User | Non
     return can_manage_test_case(db, project_id, actor)
 
 
+def executable_test_project_ids(db: Session, actor: User):
+    """Query equivalent to can_execute_test_case for project-scoped lists."""
+    ensure_authenticated(actor)
+    projects = db.query(Project.id).filter(Project.deleted == 0)
+    if is_system_admin(db, actor.id):
+        return projects
+    roles = role_ids_for_capabilities(db, PROJECT_OWNER_CAPABILITIES | TEST_CAPABILITIES)
+    assigned = db.query(ProjectMember.project_id).filter(
+        ProjectMember.user_id == actor.id, ProjectMember.role_id.in_(roles)
+    )
+    return projects.filter((Project.owner_id == actor.id) | Project.id.in_(assigned))
+
+
 def can_configure_workflow(db: Session, actor: User | None) -> bool:
     if actor is None:
         return False

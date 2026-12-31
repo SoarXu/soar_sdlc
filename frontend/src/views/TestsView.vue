@@ -3,9 +3,10 @@
     <div class="page-head">
       <div>
         <h1>测试管理</h1>
-        <p>维护测试用例库和测试单，关联项目、需求、迭代、人员和用例均以名称展示。</p>
+        <p v-if="activeTab === 'ai'">查看用例、测试单和部署回归的执行进度与报告。每次批量执行显示为一个任务。</p>
+        <p v-else>维护测试用例库和测试单，关联项目、需求、迭代、人员和用例均以名称展示。</p>
       </div>
-      <div v-if="canManageAnyTestAsset" class="page-actions">
+      <div v-if="canManageAnyTestAsset && activeTab !== 'ai'" class="page-actions">
         <el-button v-if="activeTab === 'runs'" type="primary" @click="openRunCreate">新增测试单</el-button>
         <template v-else>
           <el-button @click="openTestCaseImport">导入用例</el-button>
@@ -17,7 +18,7 @@
     <el-tabs v-model="activeTab">
       <el-tab-pane label="用例库" name="cases">
         <el-card shadow="never">
-          <div class="list-filter-bar">
+          <div class="list-filter-bar case-filters">
             <el-input v-model="caseFilters.keyword" clearable placeholder="搜索用例标题" />
             <el-select v-model="caseFilters.projectId" clearable filterable placeholder="项目">
               <el-option v-for="project in projects" :key="project.id" :label="project.name" :value="project.id" />
@@ -26,8 +27,14 @@
               <el-option v-for="option in testScopeOptions" :key="option.value" :label="option.label" :value="option.value" />
             </el-select>
             <el-tooltip content="重置筛选"><el-button :icon="RefreshLeft" circle @click="resetCaseFilters" /></el-tooltip>
-            <div class="case-batch-actions"><BatchDeleteButton :selected-rows="selectedCaseRows" label="测试用例" :delete-row="deleteTestCase" :can-delete="canManageCaseRow" @completed="onCaseBulkDeleteCompleted" /></div>
+            <div class="case-batch-actions">
+              <AgentExecution v-if="agentEnabled && selectedCaseRows.length >= 2" :selected-cases="selectedCaseRows"
+                              @submitted="clearCaseSelection" @confirmed="loadData" />
+              <BatchDeleteButton :selected-rows="selectedCaseRows" label="测试用例" :delete-row="deleteTestCase" :can-delete="canManageCaseRow" @completed="onCaseBulkDeleteCompleted" />
+            </div>
           </div>
+          <AgentExecution v-if="agentEnabled && aiCase && canManageCaseRow(aiCase)" :key="aiCase.id" auto-open
+                          :project-id="aiCase.project_id" :item="aiCase" @closed="aiCase = null" @confirmed="loadData" />
           <el-table ref="caseTable" v-loading="loading" :data="pagedTestCases" stripe @selection-change="handleCaseSelection">
             <el-table-column v-if="canManageAnyTestAsset" type="selection" width="48" :selectable="canManageCaseRow" />
             <el-table-column prop="id" label="ID" width="80" />
@@ -40,7 +47,13 @@
             <el-table-column label="最近执行时间" width="170"><template #default="{ row }">{{ formatDateTime(row.last_execute_time) }}</template></el-table-column>
             <el-table-column label="最近结果" width="110"><template #default="{ row }">{{ executionResultLabel(row.last_execute_result) }}</template></el-table-column>
             <el-table-column label="操作" width="280" fixed="right">
-              <template #default="{ row }"><el-button v-if="canManageCaseRow(row)" link type="success" @click="openCaseExecution(row)">执行</el-button><el-button v-if="canManageCaseRow(row)" link type="warning" :disabled="!canCreateBugFromCase(row)" @click="openCaseBug(row)">提 Bug</el-button><el-button v-if="canManageCaseRow(row)" link type="primary" @click="openCaseEdit(row)">编辑</el-button><el-popconfirm v-if="canManageCaseRow(row)" title="确认删除该用例？" @confirm="removeCase(row.id)"><template #reference><el-button link type="danger">删除</el-button></template></el-popconfirm></template>
+              <template #default="{ row }">
+                <el-button v-if="canManageCaseRow(row)" link type="success" @click="openCaseExecution(row)">执行</el-button>
+                <el-button v-if="agentEnabled && row.project_id && canManageCaseRow(row)" link type="primary" @click="aiCase = row">AI 执行</el-button>
+                <el-button v-if="canManageCaseRow(row)" link type="warning" :disabled="!canCreateBugFromCase(row)" @click="openCaseBug(row)">提 Bug</el-button>
+                <el-button v-if="canManageCaseRow(row)" link type="primary" @click="openCaseEdit(row)">编辑</el-button>
+                <el-popconfirm v-if="canManageCaseRow(row)" title="确认删除该用例？" @confirm="removeCase(row.id)"><template #reference><el-button link type="danger">删除</el-button></template></el-popconfirm>
+              </template>
             </el-table-column>
           </el-table>
           <div class="table-pagination">
@@ -85,6 +98,11 @@
           </div>
         </el-card>
       </el-tab-pane>
+      <el-tab-pane v-if="agentEnabled" label="AI 执行" name="ai">
+        <el-card v-if="activeTab === 'ai'" shadow="never">
+          <AgentBatchList :projects="projects" @confirmed="loadData" />
+        </el-card>
+      </el-tab-pane>
     </el-tabs>
 
     <el-dialog v-model="caseDialogVisible" :title="editingCaseId ? '编辑用例' : '新增用例'" width="760px">
@@ -124,7 +142,7 @@
               <el-table-column label="步骤" min-width="220"><template #default="{ row }"><div class="rich-text" v-html="safeExecutionCellHtml(row.step, row.rich_content)"></div></template></el-table-column>
               <el-table-column label="预期" min-width="220"><template #default="{ row }"><div class="rich-text" v-html="safeExecutionCellHtml(row.expected, row.rich_content)"></div></template></el-table-column>
               <el-table-column label="测试结果" width="120"><template #default="{ row }">{{ executionResultLabel(row.result) }}</template></el-table-column>
-              <el-table-column label="实际情况" min-width="220"><template #default="{ row }"><div class="rich-text" v-html="safeExecutionActualHtml(row)"></div></template></el-table-column>
+              <el-table-column label="实际情况" min-width="220"><template #default="{ row }"><ExecutionActual :row="row" :execution-id="item.id" /></template></el-table-column>
             </el-table>
           </el-collapse-item>
         </el-collapse>
@@ -208,7 +226,7 @@ import TestRunLifecycleActions from '../components/TestRunLifecycleActions.vue'
 import { testRunFormPayload } from '../utils/testRunLifecycle'
 import { runStatusLabel } from '../utils/testRunDetail'
 import TestRunHistorySource from '../components/TestRunHistorySource.vue'
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { RefreshLeft } from '@element-plus/icons-vue'
@@ -225,12 +243,17 @@ import { usePagination } from '../utils/usePagination'
 import { filterRunCaseOptions, markAddedRunCaseOptions, projectMemberUsers } from '../utils/testRunSelection'
 import { DEFAULT_BUG_TYPE_KEY } from '../utils/bugTypeOptions'
 import { useBugTypes } from '../utils/useBugTypes'
+import ExecutionActual from '../components/ExecutionActual.vue'
 import { safeExecutionActualHtml, updateExecutionActual, displayedTestCaseSteps, safeExecutionCellHtml, testCaseAuthoringPayload, testCaseExecutionRows } from '../utils/testCaseRichText'
 
 const route = useRoute(), router = useRouter()
-const activeTab = ref(route.query.tab === 'runs' ? 'runs' : 'cases'), saving = ref(false), loading = ref(false)
+const agentEnabled = import.meta.env.VITE_TEST_AGENT === '1'
+const AgentExecution = defineAsyncComponent(() => import('../components/AgentExecution.vue'))
+const AgentBatchList = defineAsyncComponent(() => import('../components/AgentBatchList.vue'))
+const selectedTab = tab => tab === 'ai' && agentEnabled ? 'ai' : tab === 'runs' ? 'runs' : 'cases'
+const activeTab = ref(selectedTab(route.query.tab)), saving = ref(false), loading = ref(false)
 watch(activeTab, tab => { router.replace({ name: 'tests', query: { ...route.query, tab } }) })
-watch(() => route.query.tab, tab => { activeTab.value = tab === 'runs' ? 'runs' : 'cases' })
+watch(() => route.query.tab, tab => { activeTab.value = selectedTab(tab) })
 const testCases = ref([]), testRuns = ref([]), projects = ref([]), requirements = ref([]), iterations = ref([]), users = ref([])
 const runExecutionDialog = ref(null)
 const projectMembersById = ref({})
@@ -269,6 +292,7 @@ const {
 const caseDialogVisible = ref(false), runDialogVisible = ref(false), selectDialogVisible = ref(false), caseExecutionVisible = ref(false), caseBugVisible = ref(false)
 const editingCaseId = ref(null), editingRunId = ref(null), selectedRunId = ref(null)
 const selectedCase = ref(null)
+const aiCase = ref(null)
 const bugSourceCase = ref(null)
 const caseExecutionHistory = ref([])
 const caseTypeOptions = [
@@ -557,7 +581,10 @@ onMounted(loadData)
 </script>
 
 <style scoped>
-.case-batch-actions { margin-left: auto; }
+.case-filters { flex-wrap: wrap; }
+.case-filters .el-input, .case-filters .el-select { flex: 1 1 100px; max-width: 220px; }
+.case-filters .el-input { flex-basis: 116px; }
+.case-batch-actions { margin-left: auto; display: flex; align-items: center; }
 
 .run-case-meta {
   display: grid;

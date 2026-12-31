@@ -58,9 +58,18 @@ export function safeExecutionCellHtml(value, richContent) {
 }
 
 export function safeExecutionActualHtml(row) {
-  return typeof row?.actual_html === 'string'
-    ? sanitizeHtml(row.actual_html)
-    : plainTextToHtml(row?.actual || '')
+  if (typeof row?.actual_html === 'string') return sanitizeHtml(row.actual_html)
+  const actual = String(row?.actual || '').replace(/^(AI 任务 #\d+ · )passed$/, '$1通过')
+  return plainTextToHtml(actual)
+}
+
+export function executionScreenshotPath(executionId, row) {
+  if (!Number.isSafeInteger(executionId) || executionId < 1 || !row ||
+      'actual_html' in row || row.agent_has_image === false) return ''
+  const linked = 'agent_task_id' in row
+    ? Number.isSafeInteger(row.agent_task_id) && row.agent_task_id > 0
+    : /^AI 任务 #[1-9]\d{0,9} · /.test(row.actual || '')
+  return linked ? `/automation/executions/${executionId}/screenshot` : ''
 }
 
 export function updateExecutionActual(row, value) {

@@ -17,7 +17,11 @@
       <template #default="{row}">{{ jobName(row.pipeline?.package_job_id) }}</template>
     </el-table-column>
     <el-table-column label="CD / 测试环境" min-width="130" show-overflow-tooltip>
-      <template #default="{row}">{{ jobName(row.pipeline?.cd_job_id) }}</template>
+      <template #default="{row}">{{ jobName(row.pipeline?.cd_job_id) }}
+        <div v-if="agentEnabled && admin && row.pipeline?.cd_job_id">
+          <router-link :to="{ path:'/admin/agent/testcase', query:{ project:row.link.project_id, tab:'cd' } }">部署后回归</router-link>
+        </div>
+      </template>
     </el-table-column>
     <el-table-column label="状态" width="104">
       <template #default="{row}"><el-tag :type="row.pipeline?.enabled && row.link.enabled ? 'success':'info'">
@@ -69,6 +73,7 @@
 </template>
 
 <script setup>
+const agentEnabled = import.meta.env.VITE_TEST_AGENT === '1'
 import { computed, onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { fetchBranches, fetchPipelines, setPipeline } from '../../api/delivery'

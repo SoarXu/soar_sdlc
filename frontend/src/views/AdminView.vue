@@ -42,7 +42,7 @@ import { adminModules } from '../utils/adminModules'
 
 const router = useRouter()
 const admin = ref(false)
-const visibleModules = computed(() => adminModules.filter(item => item.key !== 'git-platforms' || admin.value))
+const visibleModules = computed(() => adminModules.filter(item => !['git-platforms', 'agent'].includes(item.key) || admin.value))
 onMounted(async () => { admin.value = (await devopsCapabilities()).data.can_admin })
 
 function openModule(path) {

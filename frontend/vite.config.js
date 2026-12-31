@@ -5,6 +5,8 @@ if (process.env.VITE_RELEASE_BUILD === '1' && (!process.env.VITE_APP_VERSION || 
   throw new Error('Release build requires VITE_APP_VERSION and VITE_GIT_COMMIT')
 }
 
+process.env.VITE_TEST_AGENT ??= '1'
+
 export default defineConfig({
   plugins: [vue()],
   server: {

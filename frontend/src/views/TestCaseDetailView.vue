@@ -98,10 +98,10 @@
             </div>
             <div class="project-history-detail">
               <el-table :data="item.steps_result_json || []" border>
-              <el-table-column label="步骤" min-width="220"><template #default="{ row }"><div class="rich-text" v-html="safeExecutionCellHtml(row.step, row.rich_content)"></div></template></el-table-column>
-              <el-table-column label="预期" min-width="220"><template #default="{ row }"><div class="rich-text" v-html="safeExecutionCellHtml(row.expected, row.rich_content)"></div></template></el-table-column>
-                <el-table-column label="测试结果" width="120"><template #default="{ row }">{{ executionResultLabel(row.result) }}</template></el-table-column>
-                <el-table-column label="实际情况" min-width="220"><template #default="{ row }"><div class="rich-text" v-html="safeExecutionActualHtml(row)"></div></template></el-table-column>
+                <el-table-column label="步骤" min-width="172"><template #default="{ row }"><div class="rich-text" v-html="safeExecutionCellHtml(row.step, row.rich_content)"></div></template></el-table-column>
+                <el-table-column label="预期" min-width="164"><template #default="{ row }"><div class="rich-text" v-html="safeExecutionCellHtml(row.expected, row.rich_content)"></div></template></el-table-column>
+                <el-table-column label="测试结果" width="90"><template #default="{ row }">{{ executionResultLabel(row.result) }}</template></el-table-column>
+                <el-table-column label="实际情况" min-width="208"><template #default="{ row }"><ExecutionActual :row="row" :execution-id="item.id" /></template></el-table-column>
               </el-table>
             </div>
           </div>
@@ -132,7 +132,8 @@ import { canCreateExecutionBug } from '../utils/useTestCaseBug'
 import { labelById, userLabel } from '../utils/referenceLabels'
 import { testRunFromCaseRoute } from '../utils/testRunDetail'
 import { projectMemberUsers } from '../utils/testRunSelection'
-import { safeExecutionActualHtml, displayedTestCaseSteps, safeExecutionCellHtml, safeTestCaseHtml, testCaseAuthoringPayload } from '../utils/testCaseRichText'
+import ExecutionActual from '../components/ExecutionActual.vue'
+import { displayedTestCaseSteps, safeExecutionCellHtml, safeTestCaseHtml, testCaseAuthoringPayload } from '../utils/testCaseRichText'
 
 const route = useRoute()
 const router = useRouter()

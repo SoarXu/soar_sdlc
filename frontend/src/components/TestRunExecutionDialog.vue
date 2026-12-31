@@ -42,7 +42,7 @@
                 <el-table-column label="步骤" min-width="200"><template #default="{ row }"><div class="rich-text" v-html="safeExecutionCellHtml(row.step, row.rich_content)"></div></template></el-table-column>
                 <el-table-column label="预期" min-width="200"><template #default="{ row }"><div class="rich-text" v-html="safeExecutionCellHtml(row.expected, row.rich_content)"></div></template></el-table-column>
                 <el-table-column label="测试结果" width="100"><template #default="{ row }">{{ resultLabel(row.result) }}</template></el-table-column>
-                <el-table-column label="实际情况" min-width="220"><template #default="{ row }"><div class="rich-text" v-html="safeExecutionActualHtml(row)"></div></template></el-table-column>
+                <el-table-column label="实际情况" min-width="220"><template #default="{ row }"><ExecutionActual :row="row" :execution-id="item.id" /></template></el-table-column>
               </el-table>
             </el-collapse-item>
           </el-collapse>
@@ -69,6 +69,7 @@ import { fetchTestRun, updateTestRunCase, startTestRunExecutionSession, finishTe
 import { fetchTestCase, fetchTestCaseExecutions } from '../api/testCases'
 import { showActionError } from '../utils/actionFeedback'
 import { createTestRunExecution } from '../utils/useTestRunExecution'
+import ExecutionActual from './ExecutionActual.vue'
 import { safeExecutionActualHtml, safeExecutionCellHtml, safeTestCaseHtml, updateExecutionActual } from '../utils/testCaseRichText'
 import RichTextPasteEditor from './RichTextPasteEditor.vue'
 import TestRunHistorySource from './TestRunHistorySource.vue'

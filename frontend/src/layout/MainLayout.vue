@@ -62,7 +62,8 @@
       </el-menu>
       <button class="sidebar-version" type="button" title="系统信息" @click="openVersionInfo">
         <el-icon><InfoFilled /></el-icon>
-        <span>v{{ frontendVersion }}</span>
+        <span v-if="frontendVersion">v{{ frontendVersion }}</span>
+        <span v-else>版本未知</span>
       </button>
     </aside>
 
@@ -71,8 +72,8 @@
     </main>
     <el-dialog v-model="versionVisible" title="系统信息" width="420px" append-to-body class="version-dialog">
       <el-descriptions :column="1" border size="small">
-        <el-descriptions-item label="前端版本">{{ frontendVersion }}</el-descriptions-item>
-        <el-descriptions-item label="后端版本">{{ backendVersion?.app_version || '版本信息无法获取' }}</el-descriptions-item>
+        <el-descriptions-item label="前端版本">{{ frontendVersion || '版本信息无法获取' }}</el-descriptions-item>
+        <el-descriptions-item label="后端版本">{{ backendVersion?.app_version?.trim() || '版本信息无法获取' }}</el-descriptions-item>
         <el-descriptions-item label="发布状态">
           <el-tag :type="versionStatus === '一致' ? 'success' : 'warning'" size="small">{{ versionLoading ? '检查中' : versionStatus }}</el-tag>
         </el-descriptions-item>
@@ -114,7 +115,7 @@ const currentUsername = computed(() => localStorage.getItem('current_username') 
 const currentFullName = ref(cachedFullNameForCurrentUser())
 const currentDisplayName = computed(() => currentFullName.value || currentUsername.value || '未登录')
 const workbenchTarget = ref(workbenchMenuTarget())
-const frontendVersion = import.meta.env.VITE_APP_VERSION || '1.0.0'
+const frontendVersion = import.meta.env.VITE_APP_VERSION || ''
 const versionVisible = ref(false)
 const versionLoading = ref(false)
 const backendVersion = ref(null)

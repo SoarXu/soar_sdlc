@@ -1,10 +1,12 @@
-from fastapi.testclient import TestClient
 import logging
-from fastapi import HTTPException
-import pytest
+from pathlib import Path
 
-from app.core.config import settings
-from app.core.config import Settings
+import pytest
+from fastapi import HTTPException
+from fastapi.testclient import TestClient
+
+from app.core import config
+from app.core.config import Settings, settings
 from app.db.session import get_db
 
 
@@ -23,14 +25,36 @@ def test_version_endpoint_reports_only_runtime_version_without_database(client: 
     try:
         response = client.get("/api/v1/version")
         assert response.status_code == 200
-        assert response.json() == {"app_version": "1.0.0", "environment": "local"}
+        assert response.json() == {"app_version": settings.app_version, "environment": "local"}
     finally:
         client.app.dependency_overrides.pop(get_db, None)
 
 
-def test_production_settings_require_release_build_metadata():
+def test_local_version_comes_from_repository_version_file(monkeypatch):
+    monkeypatch.delenv("APP_VERSION", raising=False)
+    expected = (Path(__file__).resolve().parents[2] / "VERSION").read_text(encoding="utf-8").strip()
+    assert Settings(_env_file=None, app_env="local").app_version == expected
+    monkeypatch.setenv("APP_VERSION", " 2.1.5 ")
+    assert Settings(_env_file=None, app_env="local").app_version == "2.1.5"
+
+
+@pytest.mark.parametrize("contents", [None, " ", "broken"])
+def test_missing_or_invalid_local_version_never_reports_a_release(tmp_path, monkeypatch, contents):
+    version_file = tmp_path / "VERSION"
+    if contents is not None:
+        version_file.write_text(contents, encoding="utf-8")
+    monkeypatch.setattr(config, "VERSION_FILE", version_file)
+    monkeypatch.delenv("APP_VERSION", raising=False)
+    assert Settings(_env_file=None, app_env="local").app_version == ""
+
+
+def test_production_settings_require_release_build_metadata(monkeypatch):
+    monkeypatch.delenv("APP_VERSION", raising=False)
     with pytest.raises(ValueError, match="release metadata"):
-        Settings(app_env="production", app_version="1.0.0", git_commit="")
+        Settings(_env_file=None, app_env="production", app_version="2.1.5", git_commit="")
+    with pytest.raises(ValueError, match="release metadata"):
+        Settings(_env_file=None, app_env="production", git_commit="a" * 40)
+    assert Settings(_env_file=None, app_env="production", app_version="2.1.5", git_commit="a" * 40).app_version == "2.1.5"
 
 
 def test_slow_api_warning_contains_only_sanitized_metrics(client: TestClient, caplog, monkeypatch):

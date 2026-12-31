@@ -1,7 +1,20 @@
+import re
 from functools import lru_cache
+from pathlib import Path
 
 from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+VERSION_FILE = Path(__file__).resolve().parents[2].parent / "VERSION"
+
+
+def default_release_version() -> str:
+    try:
+        version = VERSION_FILE.read_text(encoding="utf-8-sig").strip()
+    except (OSError, UnicodeError):
+        return ""
+    return version if re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version) else ""
 
 
 class Settings(BaseSettings):
@@ -9,7 +22,7 @@ class Settings(BaseSettings):
 
     app_name: str = "SOAR SDLC API"
     app_env: str = "local"
-    app_version: str = "1.0.0"
+    app_version: str = ""
     git_commit: str = ""
     secret_key: str = Field(default="change-me-in-production")
     git_platform_encryption_key: str = ""
@@ -26,8 +39,11 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def require_release_metadata(self):
-        if self.app_env == "production" and (not self.app_version.strip() or not self.git_commit.strip()):
+        self.app_version = self.app_version.strip()
+        if self.app_env == "production" and (not self.app_version or not self.git_commit.strip()):
             raise ValueError("production requires release metadata: APP_VERSION and GIT_COMMIT")
+        if not self.app_version:
+            self.app_version = default_release_version()
         return self
 
     @model_validator(mode="after")
